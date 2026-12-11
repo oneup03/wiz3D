@@ -1921,8 +1921,23 @@ void ReadShaderData( TiXmlElement* elem, int shaderType, float fMultiplier, floa
 				el = matrixElem->FirstChildElement("Inverse");
 				if (el)
 					el->QueryIntAttribute("Value", (int*)&pMatrices->matrix[i].inverse);
+				pMatrices->matrix[i].shiftScale = 1.0f;
+				el = matrixElem->FirstChildElement("ShiftScale");
+				if (el)
+					el->QueryFloatAttribute("Value", &pMatrices->matrix[i].shiftScale);
+				pMatrices->matrix[i].depthFromMatrix0 = false;
+				el = matrixElem->FirstChildElement("DepthFromMatrix0");
+				if (el)
+					el->QueryIntAttribute("Value", (int*)&pMatrices->matrix[i].depthFromMatrix0);
 			}
 			pMatrices->matrixSize = i;
+		}
+		else if ( strcmp(vsElem->Value(), "MonoProjection") == 0 )
+		{
+			float yScale = 0.0f;
+			if (vsElem->QueryFloatAttribute("YScale", &yScale) == TIXML_SUCCESS && yScale != 0.0f &&
+				pProfile->m_MonoProjCount < ShaderProfileData::kMonoProjections)
+				pProfile->m_MonoProjYScale[pProfile->m_MonoProjCount++] = yScale;
 		}
 		else if ( strcmp(vsElem->Value(), "ProjTransform") == 0 )
 		{

@@ -149,7 +149,7 @@
 | Mercenaries 2: World in Flames | `Stereo-Injector/DX9/32-bit` | ✓ | 🧪 Untested |  |
 | Metal Gear Rising: Revengeance | `Stereo-Injector/DX9/32-bit` | ✕ | ✅ Working | Might need shader fix. |
 | Microsoft Flight Simulator 2004: A Century of Flight | `Stereo-Injector/DX9/32-bit` | ✓ | 🧪 Untested |  |
-| Mini Ninjas | `Stereo-Injector/DX9/32-bit` | ✓ | 🧪 Untested |  |
+| Mini Ninjas | `Stereo-Injector/DX9/32-bit` | ✓ | ✅ Working | Blob shadows, water refraction and world particles (dust) fixed in the profile. |
 | Mirror's Edge | `Stereo-Injector/DX9/32-bit` | ✓ | ✅ Working |  |
 | Monday Night Combat | `Stereo-Injector/DX9/32-bit` | ✓ | 🧪 Untested |  |
 | Mortal Kombat Komplete Edition | `Stereo-Injector/DX9/32-bit` | ✕ | ✅ Working |  |

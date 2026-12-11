@@ -1039,6 +1039,15 @@ bool CBaseStereoRenderer::CheckRenderInStereoVSPipeline()
 		{
 			DEBUG_TRACE3(_T("Using original vertex shader (CRC 0x%X).\n"), data.CRC32);
 			bRenderInStereo = CheckVSMatrices();
+			// The profile's <MonoProjection>: an overlay camera (the HUD's, a menu's) by its projection's y scale.
+			const ShaderProfileData* pProfile = m_VSPipelineData.m_pProfile;
+			if (bRenderInStereo && pProfile && pProfile->m_MonoProjCount > 0 && data.matricesData.matrixSize > 0)
+			{
+				const float yScale = GetVSMatrix(0)._22;
+				for (int i = 0; i < pProfile->m_MonoProjCount; ++i)
+					if (fabsf(yScale - pProfile->m_MonoProjYScale[i]) <= 0.002f * fabsf(pProfile->m_MonoProjYScale[i]))
+						bRenderInStereo = false;
+			}
 			m_ZNear = m_ShaderZNear;
 			m_ZFar = m_ShaderZFar;
 		}

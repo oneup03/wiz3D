@@ -1830,9 +1830,69 @@
 		<File Name="ninja.exe"/>
 		<CreateSquareRTInMono Value="1" />
 		<CreateSquareDSInMono Value="1" />
-		<Mono>
-			<VertexShader CRC="0x133DD393"/>
-		</Mono>
+		<!-- Blob shadows: a box around the character whose pixel shader reads scene depth at the pixel and rebuilds the
+		     world position from the clip position with m44ViewProjInv. The vertex shader's m44ModelViewProj (c0) carries
+		     the eye shift already; its m44ViewProjScale (c8, the depth lookup's coordinate, x * 0.5 + 0.5 w) takes half of
+		     it so the lookup reads the pixel being drawn (its z row is a copy of w, so the depth comes from the first
+		     matrix), and the pixel shader's inverse (c0) takes the shift back out. -->
+		<Stereo>
+			<!-- The sprite shader (a bare projection at c0 over vertices already in view space) draws the HUD, the menus
+			     and the world's particles (the dust at a walking character's feet). The legacy profile forced all of it
+			     mono. The three use different cameras: the scene's own for the particles, and two fixed ones for the
+			     menus (y scale 4.29194) and the in-game HUD (2.66567), which stay mono. -->
+			<VertexShader CRC="0x133DD393">
+				<MonoProjection YScale="4.29194"/>
+				<MonoProjection YScale="2.66567"/>
+			</VertexShader>
+			<!-- Water: its refraction lookup (m44ViewProjScale at c8, as the blob shadow's) takes half the position's
+			     shift, with the depth from the first matrix, so each eye reads the scene behind its own pixel. -->
+			<VertexShader CRC="0xE9CA3F97">
+				<Matrices Count="2">
+					<Matrix>
+						<Register Value="0"/>
+						<IsTransposed Value="1"/>
+						<IncorrectProjection Value="0"/>
+						<Inverse Value="0"/>
+					</Matrix>
+					<Matrix>
+						<Register Value="8"/>
+						<IsTransposed Value="0"/>
+						<IncorrectProjection Value="0"/>
+						<Inverse Value="0"/>
+						<ShiftScale Value="0.5"/>
+						<DepthFromMatrix0 Value="1"/>
+					</Matrix>
+				</Matrices>
+			</VertexShader>
+			<VertexShader CRC="0x3CA4453E">
+				<Matrices Count="2">
+					<Matrix>
+						<Register Value="0"/>
+						<IsTransposed Value="0"/>
+						<IncorrectProjection Value="0"/>
+						<Inverse Value="0"/>
+					</Matrix>
+					<Matrix>
+						<Register Value="8"/>
+						<IsTransposed Value="1"/>
+						<IncorrectProjection Value="0"/>
+						<Inverse Value="0"/>
+						<ShiftScale Value="0.5"/>
+						<DepthFromMatrix0 Value="1"/>
+					</Matrix>
+				</Matrices>
+			</VertexShader>
+			<PixelShader CRC="0xE4128B2D">
+				<Matrices Count="1">
+					<Matrix>
+						<Register Value="0"/>
+						<IsTransposed Value="0"/>
+						<IncorrectProjection Value="0"/>
+						<Inverse Value="1"/>
+					</Matrix>
+				</Matrices>
+			</PixelShader>
+		</Stereo>
 	</Profile>
 	<Profile Name="Flatout Ultimate Carnage">
 		<File Name="Fouc.exe"/>

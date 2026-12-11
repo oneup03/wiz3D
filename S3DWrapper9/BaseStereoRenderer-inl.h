@@ -45,15 +45,68 @@ HRESULT CBaseStereoRenderer::ModifyVSMatricesWVP()
 	HRESULT hResult = S_OK;
 	const MONO_CAMERA& camera = m_StereoCamera.GetCamera(view);
 	const float dC = GetShaderConvergenceDelta();
-	float m31 = m_CurrentMeshMultiplier * (camera.TransformBeforeViewport._31 + dC * camera.TransformBeforeViewport_dC31);
-	float m41 = m_CurrentMeshMultiplier * (camera.TransformBeforeViewport._41 + dC * camera.TransformBeforeViewport_dC41);
+	const float positionM31 = m_CurrentMeshMultiplier * (camera.TransformBeforeViewport._31 + dC * camera.TransformBeforeViewport_dC31);
+	const float positionM41 = m_CurrentMeshMultiplier * (camera.TransformBeforeViewport._41 + dC * camera.TransformBeforeViewport_dC41);
 	if (view == VIEWINDEX_RIGHT && IsRightViewUnmodified())
 		return hResult; // skip constant modification
 
 	auto& data = m_VSPipelineData.m_CurrentShaderData.matricesData;
+	// The first matrix's projection, for the matrices that take their depth from it (<DepthFromMatrix0>): clip z as
+	// Q * w - Qn, from its z and w as functions of the vertex.
+	float Q = 1.0f, Qn = 0.0f;
+	if (data.matrixSize > 1)
+	{
+		const D3DXMATRIX& m0 = (D3DXMATRIX&)*GetVSMatrix(0);
+		float zf[4], wf[4];
+		if (data.matrix[0].matrixIsTransposed)
+		{
+			zf[0] = m0._31; zf[1] = m0._32; zf[2] = m0._33; zf[3] = m0._34;
+			wf[0] = m0._41; wf[1] = m0._42; wf[2] = m0._43; wf[3] = m0._44;
+		}
+		else
+		{
+			zf[0] = m0._13; zf[1] = m0._23; zf[2] = m0._33; zf[3] = m0._43;
+			wf[0] = m0._14; wf[1] = m0._24; wf[2] = m0._34; wf[3] = m0._44;
+		}
+		const float ww = wf[0] * wf[0] + wf[1] * wf[1] + wf[2] * wf[2];
+		if (ww > 0.0f)
+		{
+			Q = (zf[0] * wf[0] + zf[1] * wf[1] + zf[2] * wf[2]) / ww;
+			Qn = Q * wf[3] - zf[3];
+		}
+	}
 	for (DWORD i = 0; i < data.matrixSize; i++)
 	{
 		D3DXMATRIX &curShaderMatrix = (D3DXMATRIX&)*GetVSMatrix(i);
+		// The profile's <ShiftScale>: a matrix into texture space takes half the position's shift.
+		// A scale that is not positive is one a path left unset: the position's whole shift.
+		const float scale = data.matrix[i].shiftScale > 0.0f ? data.matrix[i].shiftScale : 1.0f;
+		const float m31 = positionM31 * scale;
+		const float m41 = positionM41 * scale;
+		if (i > 0 && data.matrix[i].depthFromMatrix0)
+		{
+			// x += m31 * z + m41 * w with z = Q * w - Qn: (m31 * Q + m41) times w, less m31 * Qn on the constant term.
+			const float kw = m31 * Q + m41, k1 = m31 * Qn;
+			if (data.matrix[i].matrixIsTransposed)
+			{
+				float stereoMatrix[4];
+				stereoMatrix[0] = curShaderMatrix._11 + kw * curShaderMatrix._41;
+				stereoMatrix[1] = curShaderMatrix._12 + kw * curShaderMatrix._42;
+				stereoMatrix[2] = curShaderMatrix._13 + kw * curShaderMatrix._43;
+				stereoMatrix[3] = curShaderMatrix._14 + kw * curShaderMatrix._44 - k1;
+				hResult = m_Direct3DDevice.SetVertexShaderConstantF(data.matrix[i].matrixRegister, stereoMatrix, 1);
+			}
+			else
+			{
+				D3DXMATRIX stereoMatrix = curShaderMatrix;
+				stereoMatrix._11 += kw * stereoMatrix._14;
+				stereoMatrix._21 += kw * stereoMatrix._24;
+				stereoMatrix._31 += kw * stereoMatrix._34;
+				stereoMatrix._41 += kw * stereoMatrix._44 - k1;
+				hResult = m_Direct3DDevice.SetVertexShaderConstantF(data.matrix[i].matrixRegister, stereoMatrix, 4);
+			}
+			continue;
+		}
 		if(data.matrix[i].matrixIsTransposed)
 		{
 			float stereoMatrix[4];

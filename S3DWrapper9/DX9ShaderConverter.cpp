@@ -295,6 +295,8 @@ bool DX9ShaderConverter<T, Q>::AddMatrix( int registerIndex )
 		data.matrix[i].matrixIsTransposed	= data.matrix[0].matrixIsTransposed;
 		data.matrix[i].incorrectProjection	= FALSE;
 		data.matrix[i].inverse				= FALSE;
+		data.matrix[i].shiftScale			= 1.0f;
+		data.matrix[i].depthFromMatrix0		= FALSE;
 		return true;
 	}
 	return false;
@@ -792,6 +794,8 @@ bool DX9VertexShaderConverter::ProcessShader( CONST DWORD * pFunction, UINT Size
 					auto& data = m_CurrentShaderData.matricesData;
 					data.matrixSize						= (BYTE)iCacheData->second.matrixSize;
 					data.matrix[0].inverse				= FALSE;
+					data.matrix[0].shiftScale			= 1.0f;
+					data.matrix[0].depthFromMatrix0		= FALSE;
 					data.matrix[0].matrixRegister		= iCacheData->second.matrixRegister;
 					data.matrix[0].incorrectProjection	= (iCacheData->second.flags & SHADER_CACHE_DATA::isIncorrectProj) != 0;
 					data.matrix[0].matrixIsTransposed	= (iCacheData->second.flags & SHADER_CACHE_DATA::isTransposed) != 0;

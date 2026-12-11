@@ -22,6 +22,66 @@ Fix authoring uses the iZ3D-era declarative profile vocabulary in `BaseProfile.x
 </Profile>
 ```
 
+### Screen-space effects: `<Matrices>` on a vertex or pixel shader
+
+A deferred effect reads a screen-sized texture (scene depth, a refraction copy of the scene) at the pixel being drawn and often rebuilds a world position from it. In stereo it goes wrong in two places, and the profile has an entry for each. Mini Ninjas (blob shadows, water) is the worked example in `BaseProfile.xml`.
+
+- **The lookup coordinate.** The vertex shader computes it with a second matrix (clip space scaled into 0..1 texture space) that the driver does not shift, so each eye reads the texture beside the pixel it draws. List both matrices on the vertex shader; the second takes half the position's shift:
+
+  ```xml
+  <Stereo>
+      <VertexShader CRC="0x3CA4453E">
+          <Matrices Count="2">
+              <Matrix>   <!-- the position's matrix -->
+                  <Register Value="0"/>
+                  <IsTransposed Value="0"/>
+              </Matrix>
+              <Matrix>   <!-- the lookup's: x * 0.5 + 0.5 w -->
+                  <Register Value="8"/>
+                  <IsTransposed Value="1"/>
+                  <ShiftScale Value="0.5"/>
+                  <DepthFromMatrix0 Value="1"/>
+              </Matrix>
+          </Matrices>
+      </VertexShader>
+  </Stereo>
+  ```
+
+  - `IsTransposed` is 1 when the shader applies the matrix with `dp4` (one register per output component) and 0 when it uses `mul` / `mad` (one register per input component).
+  - `ShiftScale` is the share of the eye shift the matrix takes: 0.5 for a matrix into 0..1 texture space, 1 (the default) for a clip-space one.
+  - `DepthFromMatrix0` takes the depth for that shift from the first matrix's projection. Set it when the second matrix's z row is not the clip z: a shader that reads only x, y and w of the lookup coordinate is often given a matrix whose z row is a copy of w. Without it the lookup gets the far-distance shift at every depth, which shows as an effect placed about right whose shape differs between the eyes, worst near the screen plane.
+
+- **The world position.** The pixel shader multiplies the pixel's clip position and the sampled depth by an inverse view-projection matrix. Mark that matrix as an inverse and the driver takes the eye shift back out of it per eye:
+
+  ```xml
+  <Stereo>
+      <PixelShader CRC="0xE4128B2D">
+          <Matrices Count="1">
+              <Matrix>
+                  <Register Value="0"/>
+                  <IsTransposed Value="0"/>
+                  <Inverse Value="1"/>
+              </Matrix>
+          </Matrices>
+      </PixelShader>
+  </Stereo>
+  ```
+
+### A sprite shader shared by the HUD and the world: `<MonoProjection>`
+
+Some games draw the HUD, the menus and the world's particles with one vertex shader: vertices already in view space, times a bare projection matrix. Forcing the shader mono keeps the HUD flat and leaves the particles at screen depth; making it stereo throws the HUD off the screen. The cameras differ, though: the particles use the scene's projection, the HUD and the menus fixed ones of their own. `<MonoProjection>` keeps the shader mono only while its projection's y scale (element 22, the cotangent of half the vertical field of view) is one of the listed values:
+
+```xml
+<Stereo>
+    <VertexShader CRC="0x133DD393">
+        <MonoProjection YScale="4.29194"/>   <!-- menus -->
+        <MonoProjection YScale="2.66567"/>   <!-- in-game HUD -->
+    </VertexShader>
+</Stereo>
+```
+
+Up to four values, matched within 0.2%. The y scale does not change with the aspect ratio in a game whose vertical field of view is fixed.
+
 The DX9 HelixMod-compatible user-HLSL side-door (external `ShaderOverride/<CRC>.txt` loader + `texldl` detection + stereo-params texture) was removed in 0.4.2. See the Hunter report's authoring suggestion for the inline iZ3D-native alternative.
 
 ## DX10 / DX11 — shipped and shipping
