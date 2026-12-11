@@ -990,7 +990,7 @@ STDMETHODIMP CBaseStereoRenderer::SetViewport(CONST D3DVIEWPORT9* pViewport)
 		if (m_ViewPort.X == 0 && m_ViewPort.Y == 0 &&
 			m_ViewPort.Width == m_PrimaryRTSize.cx && 
 			m_ViewPort.Height == m_PrimaryRTSize.cy &&
-			m_ViewPort.MinZ == 0.0f && m_ViewPort.Y == 1.0f)
+			m_ViewPort.MinZ == 0.0f && m_ViewPort.MaxZ == 1.0f)
 			m_bFullSizeViewport = TRUE;
 		else
 			m_bFullSizeViewport = FALSE;
