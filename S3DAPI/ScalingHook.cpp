@@ -9,6 +9,8 @@
 #include "../ZLOg/Detail/Utils.h"
 #include <boost/bind.hpp>
 #include <d3d9.h>
+#include <intrin.h>
+#pragma intrinsic(_ReturnAddress)
 
 #undef ZLOG_MODULE
 #define ZLOG_MODULE _T("ScalingHook")
@@ -71,10 +73,62 @@ namespace {
 		y = TranslateY(y, src, dst);
 	}
 
+	// 0.5.1: callers that must see the REAL (panel-native) window/screen size.
+	//
+	// These hooks exist so the GAME keeps believing it runs at the size it
+	// asked for while auto-upscale (task #77) has switched the real swap chain
+	// and window to panel-native. But they are inline patches on user32, so
+	// they answer every caller in the process -- including the LeiaSR runtime
+	// (SimulatedRealityDirectX32.dll / SimulatedRealityDisplays32.dll), which
+	// runs in-process and sizes its weave from GetClientRect/GetWindowRect/
+	// GetSystemMetrics on the game's HWND. Lied to, it weaves a 1920x1080
+	// region into the top-left of a 3840x2160 back buffer: the Fable 3
+	// "top-left quarter" symptom (DX9, 1080p game on a 4K SR panel).
+	//
+	// The hooks are entry-point jumps, so _ReturnAddress() inside a hook is
+	// the original call site; the module containing it decides. Results are
+	// cached per module (HMODULEs are 64K-aligned, so bit 0 carries the
+	// verdict) -- these APIs can be called every frame.
+	bool IsPassThroughModuleName(const wchar_t* path)
+	{
+		const wchar_t* name = wcsrchr(path, L'\\');
+		name = name ? name + 1 : path;
+		static const wchar_t kSRPrefix[] = L"SimulatedReality";
+		return _wcsnicmp(name, kSRPrefix, _countof(kSRPrefix) - 1) == 0;
+	}
+
+	bool IsPassThroughCaller(void* returnAddress)
+	{
+		HMODULE hMod = NULL;
+		if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+		                        (LPCWSTR)returnAddress, &hMod) || !hMod)
+			return false;
+
+		static PVOID         s_cache[16] = {};
+		static volatile LONG s_next      = 0;
+		const LONG_PTR key = (LONG_PTR)hMod;
+		for (int i = 0; i < _countof(s_cache); ++i)
+		{
+			const LONG_PTR e = (LONG_PTR)*(PVOID volatile*)&s_cache[i];
+			if ((e & ~(LONG_PTR)1) == key)
+				return (e & 1) != 0;
+		}
+
+		wchar_t path[MAX_PATH] = {};
+		const bool passThrough = GetModuleFileNameW(hMod, path, MAX_PATH) != 0 && IsPassThroughModuleName(path);
+		if (passThrough)
+			ZLOG_MESSAGE(zlog::SV_NOTICE, _T("Scaling hooks: passing real window/screen size through to %s\n"), path);
+		const LONG slot = (InterlockedIncrement(&s_next) - 1) & (_countof(s_cache) - 1);
+		InterlockedExchangePointer(&s_cache[slot], (PVOID)(key | (passThrough ? 1 : 0)));
+		return passThrough;
+	}
+
 	int WINAPI Hooked_GetSystemMetrics(int nIndex)
 	{
 		ScalingHookPtrT hook = ScalingAgent::Instance()->Hook();
-		if (hook && nIndex == SM_CXSCREEN) 
+		if (hook && (nIndex == SM_CXSCREEN || nIndex == SM_CYSCREEN) && IsPassThroughCaller(_ReturnAddress()))
+			hook.reset();
+		if (hook && nIndex == SM_CXSCREEN)
 		{
 			ZLOG_MESSAGE(zlog::SV_FLOOD, _T("GetSystemMetrics(%d) = %d\n"), nIndex, hook->originalSize.cx);
 			return hook->originalSize.cx;
@@ -135,9 +189,9 @@ namespace {
 	{
 		BOOL res = Original_GetClientRect(hWnd, lpRect);
 		ZLOG_MESSAGE(zlog::SV_FLOOD, _T("GetClientRect(hWnd = %p, lpRect = %s) = %d\n"), hWnd, GetRectString(lpRect), res);
-		
+
 		ScalingAgentPtrT agent = ScalingAgent::Instance();
-		if (lpRect && agent->AffectHWND(hWnd))
+		if (lpRect && agent->AffectHWND(hWnd) && !IsPassThroughCaller(_ReturnAddress()))
 		{
 			if (ScalingHookPtrT hook = agent->Hook())			
 			{
@@ -156,7 +210,7 @@ namespace {
 		ZLOG_MESSAGE(zlog::SV_FLOOD, _T("GetWindowRect(hWnd = %p, lpRect = %s) = %d\n"), hWnd, GetRectString(lpRect), res);
 
 		ScalingAgentPtrT agent = ScalingAgent::Instance();
-		if (lpRect && agent->AffectHWND(hWnd))
+		if (lpRect && agent->AffectHWND(hWnd) && !IsPassThroughCaller(_ReturnAddress()))
 		{
 			RECT clientRect;
 			Original_GetClientRect(hWnd, &clientRect);
