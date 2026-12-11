@@ -3083,17 +3083,42 @@
 	<Profile Name="Fable 3">
 		<File Name="Fable3.exe" />
         <CreateSquareRTInMono Value="1" />
-        <CreateRTThatLessThanBBInMono Value="1" />
         <CreateSquareDSInMono Value="1" />
-        <CreateDSThatLessThanBBInMono Value="1" />
-		<MonoDrawFromMemory Value="1"/>
+		<!-- The water's planar reflection (scene and sky from the mirrored camera) is a 288x256 target, smaller than the
+		     back buffer and of another shape: with the iZ3D-era CreateRTThatLessThanBBInMono / CreateDSThatLessThanBBInMono
+		     it was drawn once for both eyes and the reflection lay on the water's surface. The water looks it up at its
+		     own screen pixel, so a reflection drawn per eye lies at its depth. The shadow maps are square and stay mono. -->
+        <CreateRTThatLessThanBBInMono Value="0" />
+        <CreateDSThatLessThanBBInMono Value="0" />
+		<!-- The sky dome (0x5E7E4EA4) and the sky layer over it (0xFB9ACCCE) are drawn from system memory through the
+		     scene's camera; the iZ3D-era MonoDrawFromMemory kept them mono, at screen depth. Off, such draws go by their
+		     matrix like any other: perspective ones stereo, the full-screen passes (no matrix) mono. -->
+		<MonoDrawFromMemory Value="0"/>
 		<Mono>
             <!--for UI-->
-			<VertexShader CRC="0x5C8987D9"/>
-			<VertexShader CRC="0xFA6F6BFE"/>
 			<VertexShader CRC="0xCC2B9B51"/>
 			<VertexShader CRC="0x83644863"/>
         </Mono>
+		<Stereo>
+			<!-- 0xFA6F6BFE is the particle shader (camera-facing quads through g_WorldViewProjection at c18): candle
+			     flames, fire, sparkles. The iZ3D-era profile forced it mono for the UI, which left every world particle
+			     at screen depth. Its world draws carry the scene's camera (y scale 2.09291) and are stereo; the main
+			     menu's smoke and bullet holes are drawn through a narrow fixed camera of its own (y scale 11.2048),
+			     which stays mono with the flat menu behind it. -->
+			<VertexShader CRC="0xFA6F6BFE">
+				<MonoProjection YScale="11.2048"/>
+			</VertexShader>
+			<!-- Interaction prompts. The button icon (0x5C8987D9) is a billboard turned to the camera at the object's
+			     world position and drawn through the scene's camera: the iZ3D-era profile had it mono "for UI". The
+			     prompt's text (0x9E6373F0) is 3D Vision aware: screen-space vertices times g_WOfPosition, the depth of the
+			     thing prompted, as clip w and no projection; NVIDIA's driver shifted it by that w. ShiftByW gives it the
+			     same shift wiz3D's scene gets. The title screen's "Press Start" is placed at the menu camera's distance
+			     (w 4103) while the menu itself stays flat (the MonoProjection above): MaxW keeps it on the screen plane. -->
+			<VertexShader CRC="0x9E6373F0" ShiftByW="1" MaxW="1000"/>
+		</Stereo>
+		<!-- The game's 3D Vision stereo parameter texture (deferred shadows and lights) is handled by the DX9 wrapper
+		     itself: see S3DWrapper9\NvStereoParam9.h. -->
+
 	</Profile>
 	<Profile Name="Deus Ex Human Revolution">
 		<File Name="dxhr5_win7.exe" />
