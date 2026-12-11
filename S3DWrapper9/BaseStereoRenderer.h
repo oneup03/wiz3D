@@ -20,6 +20,7 @@
 #include "Utils.h"
 #include "OutputMethod_dx9.h"
 #include "BaseStereoRenderer_InternalClasses.h"
+#include "NvStereoParam9.h"
 #include "UMDDeviceWrapper.h"
 
 #include "atiqbstereo.h"
@@ -505,7 +506,7 @@ protected:
 
 	bool            PrepareViewStages(bool bFromMemory = false);
 	bool			DecideViewStages(bool bFromMemory);
-	void			NoteHuntedDraw(bool bRenderTo2RT);
+	void			NoteHuntedDraw(bool bRenderTo2RT, bool bFromMemory);
 	void			BeforeDrawCall();
 	void			AfterDrawCall();
 	bool			CheckDrawPassSplitting( D3DPRIMITIVETYPE PrimitiveType, UINT PrimitiveCount );
@@ -654,6 +655,21 @@ public:
 	wiz3d::stereo::StereoFrame	m_StereoFrame;
 	// The convergence the stereo terms in m_StereoCamera were built with.
 	FLOAT						m_StereoConvergence;
+
+	// The game's 3D Vision stereo parameter texture (NvStereoParam9.h). Its texels need the scene projection's depth
+	// row, clip z = Q * w - Qn, which DX9's shader path never otherwise learns: taken from the first matrix of the
+	// latest full-viewport stereo draw (m_NvParamQ 0: none seen yet).
+	FLOAT						m_NvParamQ;
+	FLOAT						m_NvParamQn;
+	void						OnNvStereoParamUpload(IDirect3DTexture9* pTexture);
+	// StretchRect / UpdateSurface: true when the copy was a stereo parameter texture's upload, done (hr its result).
+	bool						NvStereoParamCopy(IDirect3DSurface9* pSource, IDirect3DSurface9* pDest, HRESULT& hr,
+									const char* via);
+	void						RefreshNvStereoParam(wiz3d::dx9::NvStereoParamTexture* p);
+	bool						NvStyleShift(VIEWINDEX view, float& sep, float& conv);
+	void						NoteNvParamProjection(const D3DXMATRIX& m0, bool bTransposed);
+	// A ShiftByW shader has drawn: the scene projection is wanted for its constants (NvStyleShift).
+	bool						m_bNvStyleShiftUsed;
 
 	// The scene's depth for depth assist: a depth-stencil surface of the presented size is created as a sampleable
 	// depth texture (INTZ, DF24, DF16 or RAWZ) in its place, so the left eye's depth can be reduced and read back.

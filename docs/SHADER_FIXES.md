@@ -78,7 +78,7 @@ A deferred effect reads a screen-sized texture (scene depth, a refraction copy o
 
 ### A sprite shader shared by the HUD and the world: `<MonoProjection>`
 
-Some games draw the HUD, the menus and the world's particles with one vertex shader: vertices already in view space, times a bare projection matrix. Forcing the shader mono keeps the HUD flat and leaves the particles at screen depth; making it stereo throws the HUD off the screen. The cameras differ, though: the particles use the scene's projection, the HUD and the menus fixed ones of their own. `<MonoProjection>` keeps the shader mono only while its projection's y scale (element 22, the cotangent of half the vertical field of view) is one of the listed values:
+Some games draw the HUD, the menus and the world's particles with one vertex shader. Forcing the shader mono keeps the HUD flat and leaves the particles at screen depth; making it stereo throws the HUD off the screen. The cameras differ, though: the particles use the scene's projection, the HUD and the menus fixed ones of their own. `<MonoProjection>` keeps the shader mono only while its projection's y scale (the cotangent of half the vertical field of view) is one of the listed values. The y scale is the one the capture report prints for the shader's matrix: element 22 of a bare projection (vertices already in view space), and the same value read through a whole world-view-projection matrix whichever way the camera faces (Fable III's particle shader, whose main-menu camera is y scale 11.2048):
 
 ```xml
 <Stereo>
@@ -90,6 +90,20 @@ Some games draw the HUD, the menus and the world's particles with one vertex sha
 ```
 
 Up to four values, matched within 0.2%. The y scale does not change with the aspect ratio in a game whose vertical field of view is fixed. The capture report lists the shader's cameras with the value for each: capture once with the HUD, the menu and a particle effect all seen during the hunt.
+
+### A label placed at a depth by its w: `ShiftByW`
+
+A 3D Vision aware game can draw labels and prompts in screen space and give them a depth through clip w alone: the vertices are already after the divide, multiplied by the depth of the thing they belong to (Fable III's `g_WOfPosition`), with no projection matrix. NVIDIA's driver shifted every vertex by `separation * (w - convergence)`, so the label sat at that depth; wiz3D finds no matrix in such a shader and draws it flat. `ShiftByW` modifies the shader to apply that shift on its own w, with the separation and convergence of the scene's own shift:
+
+```xml
+<Stereo>
+    <VertexShader CRC="0x9E6373F0" ShiftByW="1" MaxW="1000"/>
+</Stereo>
+```
+
+`MaxW` (optional) leaves draws whose w is at least that on the screen plane: a title screen's label placed at the depth of a menu camera far away, while the menu itself is kept flat.
+
+The game's own 3D Vision stereo parameter texture (NVIDIA's `nvstereo.h`: a small texture the game fills through an `"NV3D"`-signed `StretchRect` or `UpdateSurface` and its shaders read as `(separation, convergence)` to undo the shift of positions they rebuild from depth) needs no profile entry: the DX9 wrapper gives it a right eye and writes both eyes' texels from its own shift.
 
 The DX9 HelixMod-compatible user-HLSL side-door (external `ShaderOverride/<CRC>.txt` loader + `texldl` detection + stereo-params texture) was removed in 0.4.2. See the Hunter report's authoring suggestion for the inline iZ3D-native alternative.
 

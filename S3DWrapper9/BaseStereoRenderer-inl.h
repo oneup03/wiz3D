@@ -18,6 +18,10 @@ void CBaseStereoRenderer::SetStereoTextures()
 		{
 			if (PSStereoTexturesMask & CurrentMask)
 			{
+				// A 3D Vision stereo parameter texture: its texels follow this frame's separation and convergence. The
+				// right eye draws first, so both views check (the write is skipped when nothing changed).
+				if (wiz3d::dx9::NvStereoParamTexture* p = wiz3d::dx9::FindNvStereoParam(m_PSPipelineData.m_Texture[stage].m_pLeft))
+					RefreshNvStereoParam(p);
 				NSCALL(m_Direct3DDevice.SetTexture(stage, m_PSPipelineData.m_Texture[stage].GetViewTex<view>()));
 			}
 			CurrentMask <<= 1;
@@ -212,7 +216,24 @@ HRESULT CBaseStereoRenderer::SetModifiedShaderConstants()
 	HRESULT hResult = S_OK;
 	const MONO_CAMERA& camera = m_StereoCamera.GetCamera(view);
 	const float dC = GetShaderConvergenceDelta();
-	if (gInfo.VertexShaderModificationMethod < 2)
+	if (m_VSPipelineData.m_CurrentShaderData.shiftByW)
+	{
+		// The profile's ShiftByW: x += c.x * (w - c.y) on the shader's own w, with the separation and convergence of
+		// the scene's shift in NVIDIA's terms (a 3D Vision aware game's screen-space labels sit at their w's depth).
+		m_bNvStyleShiftUsed = true;
+		float sep = 0.0f, conv = 0.0f;
+		if (!NvStyleShift(view, sep, conv))
+		{
+			sep = camera.Separation;
+			conv = m_StereoConvergence;
+		}
+		// .z: the profile's MaxW, beyond which the draw is not shifted (none: a w no draw reaches).
+		const ShaderProfileData* pProfile = m_VSPipelineData.m_pProfile;
+		const float maxW = pProfile && pProfile->m_ShiftByWMax > 0.0f ? pProfile->m_ShiftByWMax : 3.0e38f;
+		FLOAT vector[4] = { sep * m_CurrentMeshMultiplier, conv, maxW, m_StereoZNear };
+		hResult = m_Direct3DDevice.SetVertexShaderConstantF(m_VSPipelineData.m_CurrentShaderData.dp4VectorRegister, vector, 1);
+	}
+	else if (gInfo.VertexShaderModificationMethod < 2)
 	{
 		float m31 = m_CurrentMeshMultiplier * (camera.TransformBeforeViewport._31 + dC * camera.TransformBeforeViewport_dC31);
 		float m41 = m_CurrentMeshMultiplier * (camera.TransformBeforeViewport._41 + dC * camera.TransformBeforeViewport_dC41);
@@ -254,6 +275,18 @@ void CBaseStereoRenderer::SetViewStages()
 		//} else
 		hResult = m_Direct3DDevice.Clear(0, NULL, D3DCLEAR_TARGET, 0x00000000, 1.0f, 0);	
 	}
+
+	// The scene projection a 3D Vision stereo parameter texture's texels are written with (NvStereoParam9.h): a stereo
+	// draw over the whole of the game's back buffer (the viewport compared here: m_bFullSizeViewport is cleared by any
+	// SetViewport). The right eye draws first. Only in a game that uses the texture or a ShiftByW shader.
+	if (view == VIEWINDEX_RIGHT && m_bRenderInStereo && m_Pipeline == Shader &&
+		(m_bNvStyleShiftUsed || wiz3d::dx9::AnyNvStereoParam()) &&
+		m_ViewPort.X == 0 && m_ViewPort.Y == 0 &&
+		(LONG)m_ViewPort.Width == GetBaseSC()->m_BackBufferSizeBeforeScaling.cx &&
+		(LONG)m_ViewPort.Height == GetBaseSC()->m_BackBufferSizeBeforeScaling.cy &&
+		m_VSPipelineData.m_CurrentShaderData.matricesData.matrixSize > 0)
+		NoteNvParamProjection((const D3DXMATRIX&)*GetVSMatrix(0),
+			m_VSPipelineData.m_CurrentShaderData.matricesData.matrix[0].matrixIsTransposed != 0);
 
 	if (!DEBUG_SKIP_SET_STEREO_TEXTURES)
 		SetStereoTextures<view>();

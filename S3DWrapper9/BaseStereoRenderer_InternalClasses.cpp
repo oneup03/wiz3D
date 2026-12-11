@@ -11,6 +11,7 @@
 */
 #include "StdAfx.h"
 #include "BaseStereoRenderer_InternalClasses.h"
+#include "NvStereoParam9.h"
 
 SurfaceData::SurfaceData()
 {
@@ -119,4 +120,7 @@ void TexData::Init(IDirect3DBaseTexture9* pTexture, IDirect3DBaseTexture9* pMain
 		GetStereoObject(pTexture, &m_pRight);
 		DEBUG_TRACE2(_T("\tpRightTex = %p [%s])\n"), m_pRight.p, GetObjectName(m_pRight));
 	}
+	// A game's 3D Vision stereo parameter texture: mono to wiz3D's rules, but with a right eye of its own.
+	else if (wiz3d::dx9::NvStereoParamTexture* p = wiz3d::dx9::FindNvStereoParam(pTexture))
+		m_pRight = wiz3d::dx9::NvStereoParamRight(p);
 }

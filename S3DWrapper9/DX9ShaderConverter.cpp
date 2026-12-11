@@ -542,7 +542,10 @@ bool DX9VertexShaderConverter::Modify(DWORD shaderVersion, char *shaderText, ID3
 
 	bool registerFound = FindFreeRegister(maxTmpRegister, tmpRegisterName, first_oPos, after_last_oPos, shaderText);
 
-	if (registerFound && (AddZNearCheck || gInfo.VertexShaderModificationMethod != 0))
+	// The profile's ShiftByW takes the NVIDIA-like injection (method 2) whatever the game's global method.
+	const DWORD method = m_CurrentShaderData.shiftByW ? 2 : gInfo.VertexShaderModificationMethod;
+
+	if (registerFound && (AddZNearCheck || method != 0))
 	{
 		registerFound = FindFreeRegister(maxTmpRegister, tmpRegisterName2, first_oPos, after_last_oPos, shaderText);
 	}
@@ -573,9 +576,24 @@ bool DX9VertexShaderConverter::Modify(DWORD shaderVersion, char *shaderText, ID3
 	}
 	int n = sprintf(m, p);
 	m += n;
-	if (!AddZNearCheck)
+	if (!AddZNearCheck && m_CurrentShaderData.shiftByW)
 	{
-		switch(gInfo.VertexShaderModificationMethod)
+		// The profile's ShiftByW: x += c.x * (w - c.y) while w < c.z (its MaxW; beyond it the draw stays on the screen
+		// plane: a title screen's label placed at a far menu camera's depth).
+		// add tmpReg2.x, tmpReg.w, -const.y
+		m += sprintf(m, "\nadd %s.x, %s.w, -c%i.y\n", tmpRegisterName2, tmpRegisterName, m_FreeConstantRegister);
+		// slt tmpReg2.y, tmpReg.w, const.z
+		m += sprintf(m, "slt %s.y, %s.w, c%i.z\n", tmpRegisterName2, tmpRegisterName, m_FreeConstantRegister);
+		// mul tmpReg2.x, tmpReg2.x, tmpReg2.y
+		m += sprintf(m, "mul %s.x, %s.x, %s.y\n", tmpRegisterName2, tmpRegisterName2, tmpRegisterName2);
+		// mad oPos.x, tmpReg2.x, const.x, tmpReg.x
+		m += sprintf(m, "mad %s.x, %s.x, c%i.x, %s.x\n", oPosName, tmpRegisterName2, m_FreeConstantRegister, tmpRegisterName);
+		// mov oPos.yzw, tmpReg
+		m += sprintf(m, "mov %s.yzw, %s\n", oPosName, tmpRegisterName);
+	}
+	else if (!AddZNearCheck)
+	{
+		switch(method)
 		{
 		case 1: // WoW Hybrid 2D Objects
 			// mad tmpReg2.x, tmpReg.w, const.z, tmpReg.x
@@ -603,7 +621,7 @@ bool DX9VertexShaderConverter::Modify(DWORD shaderVersion, char *shaderText, ID3
 	}
 	else
 	{
-		switch(gInfo.VertexShaderModificationMethod)
+		switch(method)
 		{
 		case 1:
 			m_CurrentShaderData.ZNearRegister = m_FreeConstantRegister2;
@@ -743,6 +761,7 @@ bool DX9VertexShaderConverter::ProcessShader( CONST DWORD * pFunction, UINT Size
 			bModifyShader = true;
 			AddZNearCheck = profile->m_bAddZNearCheck;
 			ZNear = profile->m_ZNear;
+			m_CurrentShaderData.shiftByW = profile->m_bShiftByW;
 		}
 
 		if(!bModifyShader)

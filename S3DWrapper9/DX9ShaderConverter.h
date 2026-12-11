@@ -59,15 +59,19 @@ struct VS_PRIVATE_DATA : public SHADER_PRIVATE_DATA<IDirect3DVertexShader9>
 	static const DWORD stageOffset = D3DDMAPSAMPLER;
 	static DWORD GetDataSizeInDwords() { return sizeof(VS_PRIVATE_DATA) / sizeof(DWORD); }
 	WORD	dp4VectorRegister;          // stereo shader data register index 
-	WORD	ZNearRegister; 
+	WORD	ZNearRegister;
 	bool	shaderIsMono;
+	// The profile's ShiftByW: modified with x += c.x * (w - c.y) on its own clip w (NVIDIA's rule), whatever the global
+	// VertexShaderModificationMethod, and given 3D Vision's per-eye separation and convergence for it.
+	bool	shiftByW;
 
 	void Clear()
 	{
 		SHADER_PRIVATE_DATA::Clear();
-		dp4VectorRegister = 0;   
-		ZNearRegister = 65535;          
+		dp4VectorRegister = 0;
+		ZNearRegister = 65535;
 		shaderIsMono = false;
+		shiftByW = false;
 	}
 };
 

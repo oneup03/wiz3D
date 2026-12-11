@@ -23,6 +23,7 @@
 #include "../../Shared/StereoControls.h"
 #include "../../Shared/AutoConvergence.h"
 #include "../../S3DWrapper9/DepthGrid9.h"
+#include "../../S3DWrapper9/NvStereoParamMath9.h"
 
 using namespace wiz3d::stereo;
 using namespace wiz3d::stereo::dx9;
@@ -1098,6 +1099,65 @@ static void TestEyeSampleOffset()
     CheckTrue("AimInvW without it misses", !IsDepthSample(AimInvW(grid, FullFrame(), 0.f)));
 }
 
+// (m) A game's 3D Vision stereo parameter texture: the texel (sep, conv) that NvStereoParamValues writes from a draw's
+// dp4 constants and the game's depth row undoes that draw's shift in the game's own de-shift, x -= sep * (1 - conv / w)
+// after the divide, with either driver projection. With the game's projection as the driver's it is e and C as they
+// are; with the synthetic one the convergence counts the game's near plane, so the texel's is C times the near plane.
+static void TestNvStereoParamTexel()
+{
+    printf("(m) 3D Vision stereo parameter texel\n");
+    NamedProjection projs[8];
+    const int n = GameProjections(projs);
+    for (int p = 0; p < n; ++p) for (int synthetic = 0; synthetic < 2; ++synthetic) for (float s : kSeps) for (float C : kConvs)
+    {
+        const double* P = projs[p].m;
+        double DP[16];
+        if (synthetic) SyntheticProjection(16.0 / 9.0, DP); else memcpy(DP, P, sizeof DP);
+        // NoteNvParamProjection on a non-transposed matrix: z = Q * w - Qn from the z and w columns.
+        const double zf[4] = { P[2], P[6], P[10], P[14] }, wf[4] = { P[3], P[7], P[11], P[15] };
+        const double ww = wf[0] * wf[0] + wf[1] * wf[1] + wf[2] * wf[2];
+        const double Q = (zf[0] * wf[0] + zf[1] * wf[1] + zf[2] * wf[2]) / ww;
+        const double Qn = Q * wf[3] - zf[3];
+        CheckTrue("the game's depth row has its near plane ahead", Q > 0.0 && Qn > 0.0);
+        float e[2];
+        EyeSeparations(s, EyeSymmetric, e[0], e[1]);
+        for (int eye = 0; eye < 2; ++eye)
+        {
+            Camera cam;
+            BuildCamera(e[eye], C, DP, P, cam);
+            double m31, m41;
+            Dp4Constants(cam, 1.0, 0.0, m31, m41);
+            float sep = 0.f, conv = 0.f;
+            CheckTrue("a shifted eye has a texel",
+                wiz3d::dx9::NvStereoParamValues((float)m31, (float)m41, (float)Q, (float)Qn, sep, conv));
+            if (!synthetic)
+            {
+                CheckClose("game projection: texel separation is e", sep, e[eye], fabs(e[eye]), 1e-4);
+                CheckClose("game projection: texel convergence is C", conv, C, fabs(C) + 1.0, 1e-4);
+            }
+            else
+            {
+                // x += e * (w - C * (w - z / Qs)) on z = Q * w - Qn: e (1 - C (1 - Q / Qs)) * (w - C' ), C' the C near
+                // planes over that factor (Qs the synthetic _33; with Q = Qs, C' is C near planes).
+                const double Qs = DP[10], k = 1.0 - C * (1.0 - Q / Qs);
+                CheckClose("synthetic projection: texel separation", sep, e[eye] * k, fabs(e[eye] * k) + 1e-6, 1e-3);
+                CheckClose("synthetic projection: texel convergence counts near planes", conv, C * (Qn / Qs) / k,
+                    fabs(C * (Qn / Qs) / k) + 1e-6, 1e-3);
+            }
+            for (double d : kDepths)
+            {
+                double v[4], clip[4];
+                ViewPoint(P, d, v);
+                MulPoint(v, P, clip);
+                const double shiftNdc = (m31 * clip[2] + m41 * clip[3]) / clip[3];
+                const double texelNdc = sep * (1.0 - conv / clip[3]);
+                CheckClose("the texel undoes the draw's shift", texelNdc, shiftNdc,
+                    fabs(e[eye]) * (1.0 + fabs(C) / d) + 1e-6, 2e-4);
+            }
+        }
+    }
+}
+
 int main()
 {
     TestFixedFunctionGameProjection();
@@ -1112,6 +1172,7 @@ int main()
     TestCrosshair();
     TestEyeSampleOffset();
     TestDepthCopyValues();
+    TestNvStereoParamTexel();
     printf("%d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

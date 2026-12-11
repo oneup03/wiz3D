@@ -86,6 +86,9 @@ struct HunterDrawInfo
     bool     vsMatrixTransposed;
     uint16_t vsMatrixReg;
     float    vsMatrix[16];
+    // Drawn from system memory (DrawPrimitiveUP / DrawIndexedPrimitiveUP): the profile's MonoDrawFromMemory keeps
+    // such draws mono whatever their matrix.
+    bool     fromMemory;
 };
 
 // True when the selected shader is bound in this draw; `stage` says which of the two it is. One atomic load when

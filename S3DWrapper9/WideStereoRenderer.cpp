@@ -2071,6 +2071,9 @@ STDMETHODIMP CWideStereoRenderer::StretchRect(
 	HRESULT hResult = S_OK;
 	if (StretchRectDepthSource(pSourceSurface, pSourceRect, pDestSurface, pDestRect, hResult))
 		return hResult;
+	// A 3D Vision stereo parameter texture's NV3D upload: split per eye, as NVIDIA's driver does.
+	if (NvStereoParamCopy(pSourceSurface, pDestSurface, hResult, "StretchRect"))
+		return hResult;
 	CONST SIZE* pSourceOffset = GetOffset(pSourceSurface);
 	CONST SIZE* pDestOffset = GetOffset(pDestSurface);
 	BOOL bWideSource = pSourceOffset != NULL; 
@@ -2201,6 +2204,10 @@ STDMETHODIMP CWideStereoRenderer::UpdateSurface(IDirect3DSurface9* pSourceSurfac
 	DUMP_CMD_ALL(UpdateSurface,pSourceSurface,pSourceRect,pDestinationSurface,pDestPoint);
 
 	HRESULT hResult;
+
+	// A 3D Vision stereo parameter texture's NV3D upload from system memory (Fable III): split per eye.
+	if (NvStereoParamCopy(pSourceSurface, pDestinationSurface, hResult, "UpdateSurface"))
+		return hResult;
 
 	NSCALL_TRACE2(m_Direct3DDevice.UpdateSurface(pSourceSurface, pSourceRect, 
 		pDestinationSurface, pDestPoint),

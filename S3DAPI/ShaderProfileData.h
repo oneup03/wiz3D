@@ -66,6 +66,8 @@ public:
 		ResourceProfileData(),
 		m_bModifyShader(false),
 		m_bAddZNearCheck(false),
+		m_bShiftByW(false),
+		m_ShiftByWMax(0.0f),
 		m_bSkipStereo(false),
 		m_ZNear(1.0f),
 		m_pMatrices(NULL),
@@ -98,6 +100,12 @@ public:
 
 	bool				m_bModifyShader;
 	bool				m_bAddZNearCheck;
+	// DX9 <VertexShader ShiftByW="1"/>: modify the shader to shift by its own clip w, x += e * (w - C) (NVIDIA's rule),
+	// with 3D Vision's per-eye values. For a shader with no projection that places screen-space vertices at a depth by
+	// their w alone, as a 3D Vision aware game does with its labels and prompts (Fable III's g_WOfPosition).
+	bool				m_bShiftByW;
+	// ShiftByW's MaxW: draws whose w is at least this stay on the screen plane (no limit when not positive).
+	float				m_ShiftByWMax;
 	// 0.4.1 ShaderPatch <SkipStereo/>: when true, Context11Proxy::EditRightCBs
 	// skips the right-eye CB feature-edit pass if this shader is bound. Both
 	// eyes end up rendering with the game's own (unshifted) CBs, so the

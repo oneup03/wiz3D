@@ -1848,6 +1848,17 @@ void ReadShaderData( TiXmlElement* elem, int shaderType, float fMultiplier, floa
 	if (shaderType == 1 && QueryBoolAsInt(elem, "Modify", &bModifyShader)==TIXML_SUCCESS)
 		pProfile->m_bModifyShader = bModifyShader;
 
+	// ShiftByW="1": modified to shift by its own clip w with 3D Vision's per-eye values (ShaderProfileData.h).
+	bool bShiftByW = false;
+	if (shaderType == 1 && QueryBoolAsInt(elem, "ShiftByW", &bShiftByW)==TIXML_SUCCESS && bShiftByW)
+	{
+		pProfile->m_bModifyShader = true;
+		pProfile->m_bShiftByW = true;
+		float maxW = 0.0f;
+		if (elem->QueryFloatAttribute("MaxW", &maxW) == TIXML_SUCCESS)
+			pProfile->m_ShiftByWMax = maxW;
+	}
+
 	float ZNear;
 	if (shaderType == 1 && elem->QueryFloatAttribute("ZNear", &ZNear)==TIXML_SUCCESS)
 	{

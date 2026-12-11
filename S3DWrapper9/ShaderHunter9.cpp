@@ -208,7 +208,7 @@ bool SameKind(const DrawKind& k, const HunterDrawInfo& i, const Projection& p)
 {
     const HunterDrawInfo& a = k.info;
     if (a.drawn != i.drawn || a.zEnable != i.zEnable || a.zWrite != i.zWrite || a.alphaBlend != i.alphaBlend
-        || a.colorWrite != i.colorWrite || a.viewW != i.viewW || a.viewH != i.viewH)
+        || a.colorWrite != i.colorWrite || a.viewW != i.viewW || a.viewH != i.viewH || a.fromMemory != i.fromMemory)
         return false;
     if (i.zEnable && a.zFunc != i.zFunc)
         return false;
@@ -376,6 +376,9 @@ void WriteDrawKinds(FILE* fp, HuntStage stage, const std::vector<DrawKind>& kind
                 i.drawn == 2 ? "stereo (each eye shifted)" :
                 i.drawn == 1 ? "mono (the same image in both eyes)" :
                                "into a single target (no second eye: a mono render target, or stereo is off)");
+        if (i.fromMemory)
+            fprintf(fp, "  Source:     vertices from system memory (DrawPrimitiveUP)%s\n",
+                    i.drawn == 1 && gInfo.MonoDrawFromMemory ? "; the profile's MonoDrawFromMemory keeps these mono" : "");
         if (i.zEnable)
             fprintf(fp, "  Depth:      test %s, write %s\n", CmpName(i.zFunc), i.zWrite ? "on" : "off");
         else

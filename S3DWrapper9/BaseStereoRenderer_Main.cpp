@@ -780,7 +780,7 @@ void CBaseStereoRenderer::UpdateTexturesType(TextureType textureType)
 HRESULT CBaseStereoRenderer::SetMonoModifiedShaderConstants( )
 {
 	HRESULT hResult = S_OK;
-	if (gInfo.VertexShaderModificationMethod < 2)
+	if (gInfo.VertexShaderModificationMethod < 2 && !m_VSPipelineData.m_CurrentShaderData.shiftByW)
 	{
 		FLOAT shiftVector[4] = {1, 0, 0, 0};
 		m_Direct3DDevice.SetVertexShaderConstantF(m_VSPipelineData.m_CurrentShaderData.dp4VectorRegister, shiftVector, 1);
@@ -841,7 +841,7 @@ bool CBaseStereoRenderer::PrepareViewStages(bool bFromMemory)
 {
 	const bool bRenderTo2RT = DecideViewStages(bFromMemory);
 	if (wiz3d::dx9::HunterIsActive())
-		NoteHuntedDraw(bRenderTo2RT);
+		NoteHuntedDraw(bRenderTo2RT, bFromMemory);
 	return bRenderTo2RT;
 }
 
@@ -867,11 +867,35 @@ namespace
 				src->pDevice->GetPixelShaderConstantF(0, out, 32);
 		}
 	}
+
+	// The y scale of a position matrix's projection, as the ShaderHunter report prints it (DecodeProjection): the y row
+	// less its share of the view axis, over the length of the w row. Element 22 for a projection alone, and the same
+	// cotangent of half the vertical field of view through a world-view-projection with a rigid or uniformly scaled
+	// world and view, whatever way the camera faces. `m` is the four registers; transposed: read with dp4. A matrix
+	// with no perspective gives its y row's length.
+	float MatrixYScale(const float* m, bool transposed)
+	{
+		float f[4][4];
+		for (int k = 0; k < 4; ++k)
+			for (int j = 0; j < 4; ++j)
+				f[k][j] = transposed ? m[k * 4 + j] : m[j * 4 + k];
+		const float ww = f[3][0] * f[3][0] + f[3][1] * f[3][1] + f[3][2] * f[3][2];
+		if (!(ww > 1e-10f * (f[3][3] * f[3][3] + 1e-20f)))
+			return sqrtf(f[1][0] * f[1][0] + f[1][1] * f[1][1] + f[1][2] * f[1][2]);
+		const float ay = (f[1][0] * f[3][0] + f[1][1] * f[3][1] + f[1][2] * f[3][2]) / ww;
+		float yl2 = 0.0f;
+		for (int j = 0; j < 3; ++j)
+		{
+			const float y = f[1][j] - ay * f[3][j];
+			yl2 += y * y;
+		}
+		return sqrtf(yl2 / ww);
+	}
 }
 
 // A draw of the shader selected in the ShaderHunter: how it is drawn and the constants the game gave it, before any eye
 // shift (the capture report lists them by kind of draw).
-void CBaseStereoRenderer::NoteHuntedDraw(bool bRenderTo2RT)
+void CBaseStereoRenderer::NoteHuntedDraw(bool bRenderTo2RT, bool bFromMemory)
 {
 	using namespace wiz3d::dx9;
 	HunterDrawInfo info = {};
@@ -882,6 +906,7 @@ void CBaseStereoRenderer::NoteHuntedDraw(bool bRenderTo2RT)
 		return;
 
 	info.drawn = !bRenderTo2RT ? 0 : (m_bRenderInStereo ? 2 : 1);
+	info.fromMemory = bFromMemory;
 	DWORD v = 0;
 	if (SUCCEEDED(m_Direct3DDevice.GetRenderState(D3DRS_ZENABLE, &v)))			info.zEnable = v;
 	if (SUCCEEDED(m_Direct3DDevice.GetRenderState(D3DRS_ZWRITEENABLE, &v)))		info.zWrite = v;
@@ -1138,10 +1163,17 @@ bool CBaseStereoRenderer::CheckRenderInStereoVSPipeline()
 			const ShaderProfileData* pProfile = m_VSPipelineData.m_pProfile;
 			if (bRenderInStereo && pProfile && pProfile->m_MonoProjCount > 0 && data.matricesData.matrixSize > 0)
 			{
-				const float yScale = GetVSMatrix(0)._22;
+				// The y scale as the capture report prints it, or element 22 itself (what the report printed for a bare
+				// projection before, which profiles written then list): the same for a bare projection with w = view z.
+				const float yScale = MatrixYScale((const float*)&GetVSMatrix(0)._11,
+					data.matricesData.matrix[0].matrixIsTransposed != 0);
+				const float m22 = GetVSMatrix(0)._22;
 				for (int i = 0; i < pProfile->m_MonoProjCount; ++i)
-					if (fabsf(yScale - pProfile->m_MonoProjYScale[i]) <= 0.002f * fabsf(pProfile->m_MonoProjYScale[i]))
+				{
+					const float want = pProfile->m_MonoProjYScale[i], tol = 0.002f * fabsf(want);
+					if (fabsf(yScale - want) <= tol || fabsf(m22 - want) <= tol)
 						bRenderInStereo = false;
+				}
 			}
 			m_ZNear = m_ShaderZNear;
 			m_ZFar = m_ShaderZFar;
@@ -1992,4 +2024,111 @@ void CBaseStereoRenderer::GetViewportOffset(FLOAT &x, FLOAT &y)
 		x = 0.0f;
 		y = 0.0f;
 	}
+}
+// ---------------------------------------------------------------------------------------------------------------
+// The game's 3D Vision stereo parameter texture (NvStereoParam9.h).
+
+// The depth row of the first matrix of a full-viewport stereo draw, clip z = Q * w - Qn, when it is one: the z row a
+// multiple of the w row but for the constant (a perspective projection with no oblique near plane), near plane ahead.
+void CBaseStereoRenderer::NoteNvParamProjection(const D3DXMATRIX& m0, bool bTransposed)
+{
+	float zf[4], wf[4];
+	if (bTransposed)
+	{
+		zf[0] = m0._31; zf[1] = m0._32; zf[2] = m0._33; zf[3] = m0._34;
+		wf[0] = m0._41; wf[1] = m0._42; wf[2] = m0._43; wf[3] = m0._44;
+	}
+	else
+	{
+		zf[0] = m0._13; zf[1] = m0._23; zf[2] = m0._33; zf[3] = m0._43;
+		wf[0] = m0._14; wf[1] = m0._24; wf[2] = m0._34; wf[3] = m0._44;
+	}
+	const float ww = wf[0] * wf[0] + wf[1] * wf[1] + wf[2] * wf[2];
+	if (!(ww > 0.0f))
+		return;
+	const float Q = (zf[0] * wf[0] + zf[1] * wf[1] + zf[2] * wf[2]) / ww;
+	const float Qn = Q * wf[3] - zf[3];
+	float residual = 0.0f;
+	for (int i = 0; i < 3; ++i)
+		residual += (zf[i] - Q * wf[i]) * (zf[i] - Q * wf[i]);
+	if (!(Q > 0.0f) || !(Qn > 0.0f) || !_finite(Q) || !_finite(Qn) || residual > 1e-6f * Q * Q * ww)
+		return;
+	if (m_NvParamQ == 0.0f)
+		D9Log("[wiz3D] 3D Vision stereo texture: scene projection Q %g, near %g\n", Q, Qn / Q);
+	m_NvParamQ = Q;
+	m_NvParamQn = Qn;
+}
+
+// NVIDIA's (separation, convergence) for an eye, x += sep * (w - conv) on clip w: the texel of a 3D Vision stereo
+// parameter texture and the constants of a ShiftByW shader, so both match the scene's own shift. False before the
+// scene projection is known on the constant path. The constant path (ModifyVSMatricesWVP, patch methods 0-1)
+// adds m31 * z + m41 * w built from the driver projection, whose C may count the game's near plane rather than clip
+// w: on the game's z = Q * w - Qn that is NVIDIA's e' * (w - C') (NvStereoParamValues). A shader's own projection
+// (ModifyVSMatricesP) and patch method 2 shift by e * (w - C) on its own clip w: e and C as they are.
+bool CBaseStereoRenderer::NvStyleShift(VIEWINDEX view, float& sep, float& conv)
+{
+	sep = conv = 0.0f;
+	const MONO_CAMERA& camera = m_StereoCamera.GetCamera(view);
+	if (camera.Separation == 0.0f)
+		return true;
+	if (gInfo.CheckOnlyProjectionMatrix || gInfo.VertexShaderModificationMethod >= 2)
+	{
+		sep = camera.Separation;
+		conv = m_StereoConvergence;
+		return true;
+	}
+	if (!(m_NvParamQ > 0.0f))
+		return false;
+	wiz3d::dx9::NvStereoParamValues(camera.TransformBeforeViewport._31, camera.TransformBeforeViewport._41,
+		m_NvParamQ, m_NvParamQn, sep, conv);
+	return true;
+}
+
+void CBaseStereoRenderer::RefreshNvStereoParam(wiz3d::dx9::NvStereoParamTexture* p)
+{
+	float sep[2], conv[2];
+	const bool have = NvStyleShift(VIEWINDEX_LEFT, sep[0], conv[0]) & NvStyleShift(VIEWINDEX_RIGHT, sep[1], conv[1]);
+	wiz3d::dx9::NvStereoParamWrite(m_Direct3DDevice, p, have, sep, conv);
+}
+
+// The game uploaded its stereo parameter texture: stages it is already bound to read the right eye's copy from now on
+// (TexData::Init gives it to later binds), and both eyes' texels are written.
+void CBaseStereoRenderer::OnNvStereoParamUpload(IDirect3DTexture9* pTexture)
+{
+	wiz3d::dx9::NvStereoParamTexture* p = wiz3d::dx9::FindNvStereoParam(pTexture);
+	IDirect3DTexture9* pRight = wiz3d::dx9::NvStereoParamRight(p);
+	if (!pRight)
+		return;
+	for (DWORD i = 0; i < m_PSPipelineData.m_MaxTextures; ++i)
+		if (m_PSPipelineData.m_Texture[i].m_pLeft == pTexture)
+		{
+			m_PSPipelineData.m_Texture[i].m_pRight = pRight;
+			m_PSPipelineData.m_StereoTexturesMask |= 1 << i;
+		}
+	for (DWORD i = 0; i < m_VSPipelineData.m_MaxTextures; ++i)
+		if (m_VSPipelineData.m_Texture[i].m_pLeft == pTexture)
+		{
+			m_VSPipelineData.m_Texture[i].m_pRight = pRight;
+			m_VSPipelineData.m_StereoTexturesMask |= 1 << i;
+		}
+	RefreshNvStereoParam(p);
+}
+
+// A StretchRect or UpdateSurface into a small texture: the game's upload of a stereo parameter texture, done here
+// (NvStereoParamUpload) instead of the copy. Any other copy leaves after one GetDesc.
+bool CBaseStereoRenderer::NvStereoParamCopy(IDirect3DSurface9* pSource, IDirect3DSurface9* pDest, HRESULT& hr, const char* via)
+{
+	if (!pSource || !pDest)
+		return false;
+	D3DSURFACE_DESC dd;
+	if (FAILED(pDest->GetDesc(&dd)) || dd.Width > 64 || dd.Height > 16)
+		return false;
+	CComPtr<IDirect3DTexture9> pParamTex;
+	if (!wiz3d::dx9::NvStereoParamUpload(m_Direct3DDevice, pSource, pDest, hr, &pParamTex))
+		return false;
+	static LONG s_logged = 0;
+	if (InterlockedIncrement(&s_logged) <= 2)
+		D9Log("[wiz3D] 3D Vision stereo texture: the game's upload (%s), split per eye\n", via);
+	OnNvStereoParamUpload(pParamTex);
+	return true;
 }
