@@ -49,6 +49,14 @@ std::unordered_map<CrcStageKey, uint32_t>   s_drawCountForFrame;
 std::vector<CrcStageKey>                    s_cycle;
 size_t                                      s_cycleIdx = 0;
 
+// The Numpad 1 / 2 list holds every shader drawn in the last kCycleKeepFrames frames, not only the last frame's: a
+// hidden shader can stop the game drawing others for a while (an occlusion query that fails, a pass culled), and a
+// command buffer recorded once and submitted again notes its draws only in the frame it was recorded. A list of one
+// frame lost those, and with them the place of the shader selected.
+std::unordered_map<CrcStageKey, uint32_t>   s_lastSeenFrame;
+uint32_t                                    s_huntFrame = 0;
+constexpr uint32_t                          kCycleKeepFrames = 60;
+
 // Hot-path atomic: HunterShouldSkipDraw reads this lock-free. Hotkey writers
 // hold s_lock when updating alongside cycle state.
 std::atomic<uint64_t>                       s_hidden{ 0 };
@@ -163,21 +171,26 @@ void HunterFrameEnd()
 {
     if (!PathIsOn()) return;
     std::lock_guard<std::mutex> g(s_lock);
-    s_cycle.assign(s_drewThisFrame.begin(), s_drewThisFrame.end());
-    std::sort(s_cycle.begin(), s_cycle.end());
+    // The list: the shaders drawn in the last kCycleKeepFrames frames and the one selected, by CRC. The selected one
+    // always has its place, so Numpad 1 / 2 go on from it whatever drew this frame.
+    ++s_huntFrame;
+    for (CrcStageKey k : s_drewThisFrame)
+        s_lastSeenFrame[k] = s_huntFrame;
     const CrcStageKey hiddenNow = s_hidden.load(std::memory_order_relaxed);
-    if (hiddenNow)
+    s_cycle.clear();
+    for (auto it = s_lastSeenFrame.begin(); it != s_lastSeenFrame.end(); )
     {
-        auto it = std::lower_bound(s_cycle.begin(), s_cycle.end(), hiddenNow);
-        if (it != s_cycle.end() && *it == hiddenNow)
-            s_cycleIdx = (size_t)(it - s_cycle.begin());
+        if (s_huntFrame - it->second >= kCycleKeepFrames && it->first != hiddenNow)
+            it = s_lastSeenFrame.erase(it);
         else
-            s_cycleIdx = 0;
+            s_cycle.push_back((it++)->first);
     }
-    else
-    {
-        s_cycleIdx = 0;
-    }
+    if (hiddenNow && !s_lastSeenFrame.count(hiddenNow))
+        s_cycle.push_back(hiddenNow);
+    std::sort(s_cycle.begin(), s_cycle.end());
+    s_cycleIdx = 0;
+    if (hiddenNow)
+        s_cycleIdx = (size_t)(std::lower_bound(s_cycle.begin(), s_cycle.end(), hiddenNow) - s_cycle.begin());
 
     s_flashFrame.fetch_add(1, std::memory_order_relaxed);
     s_drawCycleSize = (size_t)s_currentDrawIdx.exchange(0, std::memory_order_acq_rel);
@@ -200,6 +213,10 @@ void HunterOnToggle()
     else
     {
         s_flashFrame.store(0, std::memory_order_relaxed);
+        // A fresh hunt lists what draws from now on.
+        s_lastSeenFrame.clear();
+        s_cycle.clear();
+        s_cycleIdx = 0;
     }
     HLog("[hunt-vk] %s\n", next ? "ENTER" : "EXIT");
 }

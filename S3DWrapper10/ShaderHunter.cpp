@@ -82,6 +82,14 @@ unsigned                                    s_notedDrawsThisFrame = 0;
 std::vector<CrcStageKey>                    s_cycle;        // stable order built at FrameEnd
 size_t                                      s_cycleIdx = 0;
 
+// The Numpad 1 / 2 list holds every shader drawn in the last kCycleKeepFrames frames, not only the last frame's: a
+// hidden shader can stop the game drawing others for a while (an occlusion query that fails, a pass culled), and a
+// command list recorded once and replayed notes its draws only in the frame it was recorded. A list of one frame
+// lost those, and with them the place of the shader selected.
+std::unordered_map<CrcStageKey, uint32_t>   s_lastSeenFrame;
+uint32_t                                    s_huntFrame = 0;
+constexpr uint32_t                          kCycleKeepFrames = 60;
+
 // 0.5.0: s_hidden promoted to atomic. The hot-path ShouldSkipDraw reads it on
 // every draw across every eye on both the immediate and deferred contexts;
 // hotkey writers (OnCyclePrev/Next/ToggleHunt/MonoCurrent) all go through
@@ -271,29 +279,29 @@ void ShaderHunter::FrameEnd()
     if (!PathIsOn()) return;
     std::lock_guard<std::mutex> g(s_lock);
 
-    // Rebuild the cycle from the set of CRCs actually drawn this frame. Sort
-    // by CRC so prev/next produces a deterministic walk even across games
-    // where draw order shuffles frame-to-frame (deferred rendering, dynamic
-    // sort by material).
-    s_cycle.assign(s_drewThisFrame.begin(), s_drewThisFrame.end());
-    std::sort(s_cycle.begin(), s_cycle.end());
-
-    // Preserve cycle position: if the previously hidden CRC still drew this
-    // frame, point cycleIdx at its new index. Otherwise reset to 0 so the
-    // user doesn't lose their place.
+    // Rebuild the cycle from the CRCs drawn in the last kCycleKeepFrames frames
+    // and the one selected. Sort by CRC so prev/next produces a deterministic
+    // walk even across games where draw order shuffles frame-to-frame
+    // (deferred rendering, dynamic sort by material). The selected CRC always
+    // has its place, so Numpad 1 / 2 go on from it whatever drew this frame.
+    ++s_huntFrame;
+    for (CrcStageKey k : s_drewThisFrame)
+        s_lastSeenFrame[k] = s_huntFrame;
     const CrcStageKey hiddenNow = s_hidden.load(std::memory_order_relaxed);
-    if (hiddenNow)
+    s_cycle.clear();
+    for (auto it = s_lastSeenFrame.begin(); it != s_lastSeenFrame.end(); )
     {
-        auto it = std::lower_bound(s_cycle.begin(), s_cycle.end(), hiddenNow);
-        if (it != s_cycle.end() && *it == hiddenNow)
-            s_cycleIdx = (size_t)(it - s_cycle.begin());
+        if (s_huntFrame - it->second >= kCycleKeepFrames && it->first != hiddenNow)
+            it = s_lastSeenFrame.erase(it);
         else
-            s_cycleIdx = 0;
+            s_cycle.push_back((it++)->first);
     }
-    else
-    {
-        s_cycleIdx = 0;
-    }
+    if (hiddenNow && !s_lastSeenFrame.count(hiddenNow))
+        s_cycle.push_back(hiddenNow);
+    std::sort(s_cycle.begin(), s_cycle.end());
+    s_cycleIdx = 0;
+    if (hiddenNow)
+        s_cycleIdx = (size_t)(std::lower_bound(s_cycle.begin(), s_cycle.end(), hiddenNow) - s_cycle.begin());
 
     // 0.5.0: advance the flash counter so ShouldSkipDraw alternates the
     // hunted shader on/off at ~2 Hz. This is the whole hot-path write for
@@ -345,6 +353,10 @@ void ShaderHunter::OnToggleHunt()
         // Entering hunt mode — restart the flash counter so the first press
         // of Numpad 1/2 starts in the "hidden" half (visible first response).
         s_flashFrame.store(0, std::memory_order_relaxed);
+        // A fresh hunt lists what draws from now on.
+        s_lastSeenFrame.clear();
+        s_cycle.clear();
+        s_cycleIdx = 0;
     }
     DDILog("[hunt] %s\n", next ? "ENTER" : "EXIT");
 }
