@@ -91,6 +91,407 @@ size_t                                      s_drawCycleSize = 0;
 uint64_t                                    s_flashDeadline  = 0;
 char                                        s_flashLeaf[128] = {};
 
+// The selected shader's draws by kind, for the capture report (HunterNoteDrawState). A kind is the draw's state and
+// the projection its vertex shader carries; each keeps the constants of its most recent sampled draw.
+struct Projection
+{
+    uint8_t kind = 0;           // 0: no matrix known; 1: perspective; 2: no perspective (w is constant); 3: w is zero
+    float   xScale = 0, yScale = 0;
+    float   q = 0, nearZ = 0, farZ = 0;
+    bool    bare = false;       // a projection alone: the vertices arrive in view space
+    float   m22 = 0;
+    bool    fits = false;       // the rows fit a world-view-projection matrix (x, y and the view axis at right angles)
+    bool    halfW = false;      // x and y carry half of w: the position in texture space (a screen lookup's coordinate)
+    bool    zIsW = false;       // the z row is a copy of the w row
+    float   wLen = 0;           // length of the w row's xyz: 1 for a projection alone
+};
+
+struct DrawKind
+{
+    HunterDrawInfo        info = {};        // of the most recent sampled draw
+    Projection            proj;
+    uint32_t              drawsFrame = 0;   // in the frame being drawn
+    uint32_t              drawsLast = 0;    // in the last frame that drew the selected shader
+    uint64_t              drawsTotal = 0;
+    bool                  sampled = false;  // constants taken in the frame being drawn
+    std::vector<float>    consts;           // kHuntConstRegs * 4
+    std::vector<uint32_t> partners;         // CRCs of the other stage's shaders seen with it
+};
+constexpr size_t            kMaxDrawKinds = 12;
+constexpr size_t            kMaxPartners  = 8;
+std::vector<DrawKind>       s_kinds;
+uint64_t                    s_kindsFor = 0;         // the selection s_kinds describes
+uint32_t                    s_kindsForDraw = 0;     // and, in Draw granularity, the draw
+uint32_t                    s_kindsOverflow = 0;    // draws of further kinds, not kept
+uint32_t                    s_kindFrames = 0;       // frames that drew the selected shader
+bool                        s_kindDrewThisFrame = false;
+
+inline float Len3(const float* v) { return sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]); }
+inline float Dot3(const float* a, const float* b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+
+// What a position matrix shows of its projection. `m` is four registers; functional k gives clip component k from
+// (x, y, z, 1): a register each when the shader reads the matrix with dp4, a column each when it uses mul / mad.
+// With a rigid (or uniformly scaled) world and view in front of a D3D projection: w = view z, x = xScale * view x
+// (+ a share of w when the projection is off centre or the matrix goes on into texture space), z = Q * w - Q * near.
+Projection DecodeProjection(const float* m, bool transposed)
+{
+    Projection p;
+    float f[4][4];
+    for (int k = 0; k < 4; ++k)
+        for (int j = 0; j < 4; ++j)
+            f[k][j] = transposed ? m[k * 4 + j] : m[j * 4 + k];
+    const float wl = Len3(f[3]);
+    if (!(wl > 1e-12f) && !(fabsf(f[3][3]) > 1e-12f))
+    {
+        p.kind = 3;
+        return p;
+    }
+    const float tol = 2e-3f;
+    if (!(wl > 1e-5f * fabsf(f[3][3])))
+    {
+        p.kind   = 2;
+        p.xScale = Len3(f[0]);
+        p.yScale = Len3(f[1]);
+        p.fits   = p.xScale > 0 && p.yScale > 0 && fabsf(Dot3(f[0], f[1])) <= tol * p.xScale * p.yScale;
+        return p;
+    }
+    p.kind = 1;
+    p.wLen = wl;
+    // x and y without their share of the view axis
+    const float ax = Dot3(f[0], f[3]) / (wl * wl), ay = Dot3(f[1], f[3]) / (wl * wl);
+    float xp[3], yp[3];
+    for (int j = 0; j < 3; ++j)
+    {
+        xp[j] = f[0][j] - ax * f[3][j];
+        yp[j] = f[1][j] - ay * f[3][j];
+    }
+    const float xl = Len3(xp), yl = Len3(yp);
+    p.xScale = xl / wl;
+    p.yScale = yl / wl;
+    p.q      = Dot3(f[2], f[3]) / (wl * wl);
+    const float qn = p.q * f[3][3] - f[2][3];
+    p.nearZ  = fabsf(p.q) > 1e-6f ? qn / p.q : 0.0f;
+    p.farZ   = fabsf(p.q - 1.0f) > 1e-7f ? qn / (p.q - 1.0f) : 0.0f;
+    const float eps = 1e-5f;
+    p.bare   = fabsf(f[3][0]) <= eps * wl && fabsf(f[3][1]) <= eps * wl && fabsf(f[3][3]) <= eps * wl
+            && fabsf(f[0][1]) <= eps * xl && fabsf(f[0][3]) <= eps * xl
+            && fabsf(f[1][0]) <= eps * yl && fabsf(f[1][3]) <= eps * yl;
+    p.m22    = f[1][1];
+    // z along the view axis, x and y at right angles to each other
+    float zp[3];
+    for (int j = 0; j < 3; ++j)
+        zp[j] = f[2][j] - p.q * f[3][j];
+    p.fits   = xl > 0 && yl > 0 && fabsf(Dot3(xp, yp)) <= tol * xl * yl && Len3(zp) <= tol * (Len3(f[2]) + wl);
+    p.halfW  = fabsf(fabsf(ax) - 0.5f) <= 0.01f && fabsf(fabsf(ay) - 0.5f) <= 0.01f;
+    p.zIsW   = fabsf(f[2][0] - f[3][0]) + fabsf(f[2][1] - f[3][1]) + fabsf(f[2][2] - f[3][2]) + fabsf(f[2][3] - f[3][3])
+               <= 1e-4f * (wl + fabsf(f[3][3]));
+    return p;
+}
+
+void PrintProjection(FILE* fp, const Projection& p)
+{
+    if (p.kind == 1)
+    {
+        fprintf(fp, "perspective: x scale %.6g, y scale %.6g", p.xScale, p.yScale);
+        if (!p.zIsW)
+            fprintf(fp, ", near %.6g, far %.6g (Q %.8g)", p.nearZ, p.farZ, p.q);
+    }
+    else if (p.kind == 2)
+        fprintf(fp, "no perspective (w does not depend on the position): x scale %.6g, y scale %.6g", p.xScale, p.yScale);
+    else
+        fprintf(fp, "not a position matrix in this draw (its w row is zero)");
+}
+
+inline bool Near(float a, float b) { return fabsf(a - b) <= 0.002f * (fabsf(a) > fabsf(b) ? fabsf(a) : fabsf(b)); }
+
+bool SameKind(const DrawKind& k, const HunterDrawInfo& i, const Projection& p)
+{
+    const HunterDrawInfo& a = k.info;
+    if (a.drawn != i.drawn || a.zEnable != i.zEnable || a.zWrite != i.zWrite || a.alphaBlend != i.alphaBlend
+        || a.colorWrite != i.colorWrite || a.viewW != i.viewW || a.viewH != i.viewH)
+        return false;
+    if (i.zEnable && a.zFunc != i.zFunc)
+        return false;
+    if (k.proj.kind != p.kind)
+        return false;
+    if (p.kind == 1 || p.kind == 2)
+        return Near(k.proj.xScale, p.xScale) && Near(k.proj.yScale, p.yScale);
+    return true;
+}
+
+const char* CmpName(uint32_t f)
+{
+    static const char* n[] = { "?", "NEVER", "LESS", "EQUAL", "LESSEQUAL", "GREATER", "NOTEQUAL", "GREATEREQUAL", "ALWAYS" };
+    return f < _countof(n) ? n[f] : "?";
+}
+
+const char* BlendName(uint32_t b)
+{
+    static const char* n[] = { "?", "ZERO", "ONE", "SRCCOLOR", "INVSRCCOLOR", "SRCALPHA", "INVSRCALPHA", "DESTALPHA",
+                               "INVDESTALPHA", "DESTCOLOR", "INVDESTCOLOR", "SRCALPHASAT", "BOTHSRCALPHA",
+                               "BOTHINVSRCALPHA", "BLENDFACTOR", "INVBLENDFACTOR" };
+    return b < _countof(n) ? n[b] : "?";
+}
+
+// The float registers a shader reads from the device: its constant table's entries, then any register the code names
+// that the table does not. A register the shader defines itself (def) keeps that value whatever the game sets.
+struct ConstRun
+{
+    uint32_t    first = 0, count = 0;
+    std::string name;               // empty: not in the constant table
+    std::string type;
+    bool        indexed = false;    // read through a0 / aL: further registers follow
+};
+
+std::vector<ConstRun> LiveConstants(const std::vector<BYTE>& bytecode, const char* disasm)
+{
+    std::vector<ConstRun> runs;
+    std::vector<uint8_t>  covered(kHuntConstRegs, 0);   // 1: in the table, 2: defined in the shader
+
+    CComPtr<ID3DXConstantTable> pTable;
+    if (SUCCEEDED(D3DXGetShaderConstantTable((const DWORD*)bytecode.data(), &pTable)) && pTable)
+    {
+        D3DXCONSTANTTABLE_DESC td = {};
+        if (SUCCEEDED(pTable->GetDesc(&td)))
+        {
+            for (UINT i = 0; i < td.Constants; ++i)
+            {
+                D3DXCONSTANT_DESC cd = {};
+                UINT n = 1;
+                D3DXHANDLE h = pTable->GetConstant(NULL, i);
+                if (!h || FAILED(pTable->GetConstantDesc(h, &cd, &n)) || cd.RegisterSet != D3DXRS_FLOAT4)
+                    continue;
+                ConstRun r;
+                r.first = cd.RegisterIndex;
+                r.count = cd.RegisterCount;
+                r.name  = cd.Name ? cd.Name : "";
+                char type[64];
+                if (cd.Class == D3DXPC_MATRIX_ROWS || cd.Class == D3DXPC_MATRIX_COLUMNS)
+                    _snprintf_s(type, _TRUNCATE, "%ux%u matrix, %s", cd.Rows, cd.Columns,
+                                cd.Class == D3DXPC_MATRIX_ROWS ? "row-major" : "column-major");
+                else if (cd.Class == D3DXPC_VECTOR)
+                    _snprintf_s(type, _TRUNCATE, "float%u", cd.Columns);
+                else if (cd.Class == D3DXPC_SCALAR)
+                    _snprintf_s(type, _TRUNCATE, "float");
+                else
+                    type[0] = 0;
+                r.type = type;
+                if (cd.Elements > 1)
+                    r.type += " [" + std::to_string(cd.Elements) + "]";
+                runs.push_back(r);
+                for (uint32_t k = r.first; k < r.first + r.count && k < kHuntConstRegs; ++k)
+                    covered[k] = 1;
+            }
+        }
+    }
+    std::sort(runs.begin(), runs.end(), [](const ConstRun& a, const ConstRun& b) { return a.first < b.first; });
+
+    // The code's own register references, line by line (comment lines carry the constant table's listing).
+    std::vector<uint8_t> used(kHuntConstRegs, 0);       // 1: read, 2: read through an index register
+    for (const char* line = disasm; line && *line; )
+    {
+        const char* end = strchr(line, '\n');
+        const size_t len = end ? (size_t)(end - line) : strlen(line);
+        std::string l(line, len);
+        line = end ? end + 1 : nullptr;
+        const size_t start = l.find_first_not_of(" \t\r");
+        if (start == std::string::npos || l.compare(start, 2, "//") == 0)
+            continue;
+        const bool isDef = l.compare(start, 4, "def ") == 0;
+        const bool indexed = l.find("a0") != std::string::npos || l.find("aL") != std::string::npos;
+        for (size_t i = start; i + 1 < l.size(); ++i)
+        {
+            if (l[i] != 'c' || !isdigit((unsigned char)l[i + 1]))
+                continue;
+            if (i > 0 && (isalnum((unsigned char)l[i - 1]) || l[i - 1] == '_'))
+                continue;
+            const unsigned reg = (unsigned)strtoul(l.c_str() + i + 1, nullptr, 10);
+            if (reg >= kHuntConstRegs)
+                continue;
+            if (isDef)
+            {
+                covered[reg] = 2;
+                break;
+            }
+            const size_t after = l.find_first_not_of("0123456789", i + 1);
+            const bool viaIndex = indexed && after != std::string::npos && l[after] == '[';
+            if (used[reg] < 2)
+                used[reg] = viaIndex ? 2 : 1;
+        }
+    }
+    // "c[a0.x + 12]": the other spelling of an indexed read.
+    for (const char* q = disasm; q && (q = strstr(q, "+ ")) != nullptr; q += 2)
+    {
+        if (!isdigit((unsigned char)q[2]))
+            continue;
+        const char* close = q + 2;
+        while (isdigit((unsigned char)*close)) ++close;
+        const unsigned reg = (unsigned)strtoul(q + 2, nullptr, 10);
+        if (*close == ']' && reg < kHuntConstRegs)
+            used[reg] = 2;
+    }
+    for (uint32_t r = 0; r < kHuntConstRegs; )
+    {
+        if (!used[r] || covered[r])
+        {
+            ++r;
+            continue;
+        }
+        ConstRun run;
+        run.first   = r;
+        run.indexed = used[r] == 2;
+        while (r < kHuntConstRegs && used[r] && !covered[r])
+        {
+            run.indexed = run.indexed || used[r] == 2;
+            ++r;
+        }
+        run.count = r - run.first;
+        runs.push_back(run);
+    }
+    return runs;
+}
+
+void WriteDrawKinds(FILE* fp, HuntStage stage, const std::vector<DrawKind>& kinds, uint32_t frames, uint32_t overflow,
+                    uint32_t oneDraw, const std::vector<ConstRun>& runs)
+{
+    fprintf(fp, "\n---- Draws of this shader while it was selected ----\n");
+    if (kinds.empty())
+    {
+        fprintf(fp, "   (none sampled -- keep the shader selected for a second while it is on screen, then press\n"
+                    "    Numpad 3; the draws are sampled in the frames where the shader is shown)\n");
+        return;
+    }
+    if (oneDraw)
+        fprintf(fp, "Draw granularity: draw %u of the shader's draws in a frame only.\n", oneDraw);
+    fprintf(fp, "Sampled in %u frame(s). The draws are listed by kind: state, target size and the projection the\n"
+                "vertex shader carries. The constants are the game's own values from the kind's most recent draw,\n"
+                "before any eye shift.\n", frames);
+    for (size_t g = 0; g < kinds.size(); ++g)
+    {
+        const DrawKind& k = kinds[g];
+        const HunterDrawInfo& i = k.info;
+        fprintf(fp, "\nKind %u of %u: %u draw(s) in the last sampled frame, %llu in all\n",
+                (unsigned)(g + 1), (unsigned)kinds.size(), k.drawsLast, (unsigned long long)k.drawsTotal);
+        fprintf(fp, "  Drawn:      %s\n",
+                i.drawn == 2 ? "stereo (each eye shifted)" :
+                i.drawn == 1 ? "mono (the same image in both eyes)" :
+                               "into a single target (no second eye: a mono render target, or stereo is off)");
+        if (i.zEnable)
+            fprintf(fp, "  Depth:      test %s, write %s\n", CmpName(i.zFunc), i.zWrite ? "on" : "off");
+        else
+            fprintf(fp, "  Depth:      test off\n");
+        if (i.alphaBlend)
+            fprintf(fp, "  Blend:      %s, %s\n", BlendName(i.srcBlend), BlendName(i.destBlend));
+        else
+            fprintf(fp, "  Blend:      off\n");
+        if ((i.colorWrite & 0xF) != 0xF)
+            fprintf(fp, "  Colour:     write mask 0x%X%s\n", i.colorWrite & 0xF, (i.colorWrite & 0xF) ? "" : " (depth only)");
+        fprintf(fp, "  Viewport:   %u x %u\n", i.viewW, i.viewH);
+        if (!k.partners.empty())
+        {
+            fprintf(fp, "  %s:", stage == HuntStage::VS ? "Pixel shaders " : "Vertex shaders");
+            for (uint32_t c : k.partners) fprintf(fp, " 0x%08X", c);
+            fprintf(fp, "%s\n", k.partners.size() >= kMaxPartners ? " ..." : "");
+        }
+        if (i.hasVsMatrix)
+        {
+            fprintf(fp, "  Projection: vertex shader 0x%08X, matrix at c%u read with %s\n", i.vsCrc, i.vsMatrixReg,
+                    i.vsMatrixTransposed ? "dp4 (IsTransposed 1)" : "mul / mad (IsTransposed 0)");
+            const Projection& p = k.proj;
+            fprintf(fp, "              ");
+            PrintProjection(fp, p);
+            fprintf(fp, "\n");
+            if (p.kind == 1 && p.bare)
+                fprintf(fp, "              a projection alone (the vertices arrive in view space); this camera is\n"
+                            "              <MonoProjection YScale=\"%.6g\"/>\n", p.m22);
+            if (p.kind == 1 && p.bare && fabsf(p.wLen - 1.0f) > 1e-3f)
+            {
+                // A projection alone reads as one both ways round; the right way its w is the view z itself.
+                const Projection o = DecodeProjection(i.vsMatrix, !i.vsMatrixTransposed);
+                if (o.kind == 1 && o.bare && fabsf(o.wLen - 1.0f) <= 1e-3f)
+                {
+                    fprintf(fp, "              NOTE: read this way w is not the view z. Read the other way (IsTransposed %d)\n"
+                                "              it is: ", i.vsMatrixTransposed ? 0 : 1);
+                    PrintProjection(fp, o);
+                    fprintf(fp, "\n");
+                }
+            }
+            if ((p.kind == 1 || p.kind == 2) && !p.fits)
+            {
+                // The registers do not read as a world-view-projection matrix this way: the other way round?
+                const Projection o = DecodeProjection(i.vsMatrix, !i.vsMatrixTransposed);
+                if (o.fits)
+                {
+                    fprintf(fp, "              NOTE: read this way the rows do not fit a world-view-projection matrix. Read\n"
+                                "              the other way (IsTransposed %d) they do: ", i.vsMatrixTransposed ? 0 : 1);
+                    PrintProjection(fp, o);
+                    fprintf(fp, "\n");
+                }
+                else
+                    fprintf(fp, "              NOTE: the rows do not fit a plain world-view-projection matrix either way\n"
+                                "              round; the figures above may mean little.\n");
+            }
+        }
+        else
+            fprintf(fp, "  Projection: no matrix known for the vertex shader\n");
+        if (i.matrixCount)
+        {
+            fprintf(fp, "  wiz3D takes as this shader's matrices:");
+            for (uint32_t m = 0; m < i.matrixCount; ++m)
+            {
+                fprintf(fp, "%s c%u (IsTransposed %d", m ? "," : "", i.matrix[m].reg, i.matrix[m].transposed ? 1 : 0);
+                if (i.matrix[m].inverse)            fprintf(fp, ", Inverse");
+                if (i.matrix[m].shiftScale != 1.0f) fprintf(fp, ", ShiftScale %g", i.matrix[m].shiftScale);
+                if (i.matrix[m].depthFromMatrix0)   fprintf(fp, ", DepthFromMatrix0");
+                fprintf(fp, ")");
+            }
+            fprintf(fp, "\n");
+        }
+        if (k.consts.size() < kHuntConstRegs * 4)
+            continue;
+        fprintf(fp, "  Constants:\n");
+        if (runs.empty())
+            fprintf(fp, "    (the shader reads no float register from the device)\n");
+        for (const ConstRun& r : runs)
+        {
+            if (!r.name.empty())
+                fprintf(fp, "    %s%s%s%s\n", r.name.c_str(), r.type.empty() ? "" : "  (", r.type.c_str(), r.type.empty() ? "" : ")");
+            else if (r.indexed)
+                fprintf(fp, "    (not in the constant table; read through an index register, more registers follow)\n");
+            const uint32_t shown = r.count < 16 ? r.count : 16;
+            for (uint32_t c = r.first; c < r.first + shown && c < kHuntConstRegs; ++c)
+            {
+                const float* v = &k.consts[c * 4];
+                fprintf(fp, "      c%-3u = % 14.7g % 14.7g % 14.7g % 14.7g\n", c, v[0], v[1], v[2], v[3]);
+            }
+            if (shown < r.count)
+                fprintf(fp, "      ... %u more register(s)\n", r.count - shown);
+            // A vertex shader's other 4-register matrices: what each shows when read as a position matrix.
+            if (stage == HuntStage::VS && r.count == 4 && r.first + 4 <= kHuntConstRegs
+                && !(i.hasVsMatrix && i.vsMatrixReg == r.first))
+            {
+                const Projection t = DecodeProjection(&k.consts[r.first * 4], true);
+                const Projection n = DecodeProjection(&k.consts[r.first * 4], false);
+                const Projection* best = (t.kind == 1 && t.fits) ? &t : (n.kind == 1 && n.fits) ? &n : nullptr;
+                if (best && !(t.fits && n.fits && t.kind == 1 && n.kind == 1))
+                {
+                    fprintf(fp, "      -> reads as a position matrix with %s: ",
+                            best == &t ? "dp4 (IsTransposed 1)" : "mul / mad (IsTransposed 0)");
+                    PrintProjection(fp, *best);
+                    fprintf(fp, "\n");
+                    if (best->halfW)
+                        fprintf(fp, "         x and y carry half of w: the position in texture space, a screen lookup's\n"
+                                    "         coordinate (ShiftScale 0.5)\n");
+                    if (best->zIsW)
+                        fprintf(fp, "         its z row is a copy of its w row (DepthFromMatrix0 1)\n");
+                }
+            }
+        }
+    }
+    if (overflow)
+        fprintf(fp, "\n%u draw(s) of further kinds were not kept (%u kinds are).\n", overflow, (unsigned)kMaxDrawKinds);
+}
+
 bool PathIsOn() { return g_active.load(std::memory_order_relaxed); }
 
 // Diagnostic log appender — writes to the game folder's wiz3D_proxy.log
@@ -204,6 +605,81 @@ void HunterNoteDrawTexture(uint32_t shaderCrc, HuntStage stage, uint32_t texture
     s_texCRCsForShader[MakeKey(shaderCrc, stage)].insert(textureCrc);
 }
 
+bool HunterSelectedBound(uint32_t vsCrc, uint32_t psCrc, HuntStage* stage)
+{
+    const uint64_t hidden = s_hidden.load(std::memory_order_relaxed);
+    if (!hidden) return false;
+    const HuntStage st = (HuntStage)(hidden & 1);
+    const uint32_t bound = (st == HuntStage::VS) ? vsCrc : psCrc;
+    if (!bound || bound != (uint32_t)(hidden >> 1)) return false;
+    if (stage) *stage = st;
+    return true;
+}
+
+void HunterNoteDrawState(const HunterDrawInfo& info, HunterReadConsts read, void* ctx)
+{
+    HuntStage stage;
+    if (!PathIsOn() || !HunterSelectedBound(info.vsCrc, info.psCrc, &stage)) return;
+    const uint64_t hidden = s_hidden.load(std::memory_order_relaxed);
+
+    std::lock_guard<std::mutex> g(s_lock);
+    // Draw granularity: the one draw that is selected (HunterNoteDraw has counted this draw already).
+    uint32_t oneDraw = 0;
+    if ((HuntGranularity)s_granularity.load(std::memory_order_relaxed) == HuntGranularity::Draw)
+    {
+        oneDraw = (uint32_t)s_drawCycleIdx;
+        if (!oneDraw || s_currentDrawIdx.load(std::memory_order_relaxed) != oneDraw) return;
+    }
+    if (s_kindsFor != hidden || s_kindsForDraw != oneDraw)
+    {
+        s_kinds.clear();
+        s_kindsFor          = hidden;
+        s_kindsForDraw      = oneDraw;
+        s_kindsOverflow     = 0;
+        s_kindFrames        = 0;
+        s_kindDrewThisFrame = false;
+    }
+
+    Projection proj;
+    if (info.hasVsMatrix)
+        proj = DecodeProjection(info.vsMatrix, info.vsMatrixTransposed);
+
+    DrawKind* kind = nullptr;
+    for (DrawKind& k : s_kinds)
+        if (SameKind(k, info, proj)) { kind = &k; break; }
+    if (!kind)
+    {
+        if (s_kinds.size() >= kMaxDrawKinds)
+        {
+            ++s_kindsOverflow;
+            return;
+        }
+        s_kinds.emplace_back();
+        kind = &s_kinds.back();
+    }
+    // The kind shows one draw throughout: the first of each frame, the one its constants are taken from.
+    if (!kind->sampled)
+    {
+        kind->info = info;
+        kind->proj = proj;
+    }
+    kind->drawsFrame++;
+    kind->drawsTotal++;
+    s_kindDrewThisFrame = true;
+
+    const uint32_t partner = (stage == HuntStage::VS) ? info.psCrc : info.vsCrc;
+    if (partner && kind->partners.size() < kMaxPartners
+        && std::find(kind->partners.begin(), kind->partners.end(), partner) == kind->partners.end())
+        kind->partners.push_back(partner);
+
+    if (!kind->sampled && read)
+    {
+        kind->consts.resize(kHuntConstRegs * 4);
+        read(ctx, kind->consts.data());
+        kind->sampled = true;
+    }
+}
+
 bool HunterShouldSkipDraw(uint32_t vsCrc, uint32_t psCrc)
 {
     // 0.5.0 cycle-flash (port from DX11): the hunted shader flashes on/off
@@ -254,6 +730,20 @@ void HunterFrameEnd()
     s_drawCycleSize = (size_t)s_currentDrawIdx.exchange(0, std::memory_order_acq_rel);
     if (s_drawCycleSize && s_drawCycleIdx > s_drawCycleSize) s_drawCycleIdx = s_drawCycleSize;
 
+    // The selected shader's draw kinds: the counts of a frame that drew it stand until the next one that does (the
+    // frames in which the hunt hides the shader draw none).
+    if (s_kindDrewThisFrame)
+    {
+        ++s_kindFrames;
+        for (DrawKind& k : s_kinds)
+        {
+            k.drawsLast  = k.drawsFrame;
+            k.drawsFrame = 0;
+            k.sampled    = false;
+        }
+        s_kindDrewThisFrame = false;
+    }
+
     s_drewThisFrame.clear();
     s_drawCountForFrame.clear();
 }
@@ -271,6 +761,8 @@ void HunterOnToggle()
         // clean capture report (texture pointers aren't stable across
         // Reset() / recreate, so stale entries would confuse authors).
         s_texCRCsForShader.clear();
+        s_kinds.clear();
+        s_kindsFor = 0;
     }
     else
     {
@@ -412,6 +904,8 @@ void HunterOnCapture()
     HuntMeta    meta;
     uint32_t    drawsSeen;
     std::vector<uint32_t> texCrcs;
+    std::vector<DrawKind> kinds;
+    uint32_t    kindFrames = 0, kindsOverflow = 0, kindsOneDraw = 0;
     {
         std::lock_guard<std::mutex> g(s_lock);
         // 0.4.1: if the user presses Numpad 3 before cycling, auto-pick the first
@@ -441,6 +935,17 @@ void HunterOnCapture()
             texCrcs.assign(tit->second.begin(), tit->second.end());
             std::sort(texCrcs.begin(), texCrcs.end());
         }
+        if (s_kindsFor == hidden)
+        {
+            kinds         = s_kinds;
+            kindFrames    = s_kindFrames;
+            kindsOverflow = s_kindsOverflow;
+            kindsOneDraw  = s_kindsForDraw;
+            // The frame being drawn counts when no earlier one is complete.
+            for (DrawKind& k : kinds)
+                if (!kindFrames) k.drawsLast = k.drawsFrame;
+            if (!kindFrames && !kinds.empty()) kindFrames = 1;
+        }
     }
 
     uint32_t  crc   = (uint32_t)(hidden >> 1);
@@ -462,9 +967,17 @@ void HunterOnCapture()
 
     fprintf(fp, "Shader CRC:   0x%08X\n", crc);
     fprintf(fp, "Stage:        %s\n", (stage == HuntStage::VS ? "VS" : "PS"));
-    fprintf(fp, "Draws seen:   %u (this frame)\n", drawsSeen);
+    if (!kinds.empty())
+    {
+        uint32_t last = 0;
+        for (const DrawKind& k : kinds) last += k.drawsLast;
+        fprintf(fp, "Draws seen:   %u (last sampled frame)\n", last);
+    }
+    else
+        fprintf(fp, "Draws seen:   %u (this frame)\n", drawsSeen);
     fprintf(fp, "API:          DirectX 9 (SM1-3)\n\n");
 
+    std::vector<ConstRun> constRuns;
     if (meta.bytecode && !meta.bytecode->empty())
     {
         CComPtr<ID3DXBuffer> pDisasm;
@@ -477,6 +990,7 @@ void HunterOnCapture()
         {
             fprintf(fp, "---- D3DXDisassembleShader ----\n");
             fprintf(fp, "%s\n", (const char*)pDisasm->GetBufferPointer());
+            constRuns = LiveConstants(*meta.bytecode, (const char*)pDisasm->GetBufferPointer());
         }
         else
         {
@@ -487,6 +1001,8 @@ void HunterOnCapture()
     {
         fprintf(fp, "No bytecode retained for this shader.\n");
     }
+
+    WriteDrawKinds(fp, stage, kinds, kindFrames, kindsOverflow, kindsOneDraw, constRuns);
 
     // 0.4.5 issue #52: texture-pointer fingerprints observed on this shader's draws,
     // so an author can pick which one to filter on in `<When TextureCRC="..."/>`.
@@ -520,7 +1036,8 @@ void HunterOnCapture()
                 "   </Profile>\n"
                 "\n"
                 "For projection-matrix fixes see <Matrices> / <Multiplier> in\n"
-                "docs/SHADER_FIXES.md.\n",
+                "docs/SHADER_FIXES.md; the draws listed above show which matrices the\n"
+                "shader was given and whether all its draws are of one kind.\n",
             "", (stage == HuntStage::VS ? "Vertex" : "Pixel"), crc);
 
     fclose(fp);

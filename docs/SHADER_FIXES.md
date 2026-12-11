@@ -22,6 +22,15 @@ Fix authoring uses the iZ3D-era declarative profile vocabulary in `BaseProfile.x
 </Profile>
 ```
 
+### What a capture shows: the shader's draws and live constants
+
+A capture (Numpad 3 in hunt mode) writes the disassembly and, under "Draws of this shader while it was selected", what the shader was actually given while it was on screen. Keep the shader selected for a second or two before capturing, and visit every place it draws (gameplay, a menu) in the same hunt: the list builds up while the shader stays selected.
+
+- **Kinds of draw.** The shader's draws are grouped by depth test and write, blending, viewport size, whether wiz3D drew them stereo or mono, and the projection the vertex shader carries (x and y scale, near, far). A shader that turns up as two or three kinds is shared by different things, and one profile entry for the whole shader will be wrong for some of them. A kind drawn through "a projection alone" comes with the `<MonoProjection YScale="..."/>` line for its camera.
+- **Constants.** Every float register the shader reads from the device, by constant-table name where the shader has one, with the values the game set for the kind's most recent draw (before any eye shift). Registers the shader defines itself are left out.
+- **Matrices.** The report says which registers wiz3D takes as the shader's matrices and how it reads them, and warns when the values only fit a world-view-projection matrix read the other way round (the `IsTransposed` to use). Each further 4x4 matrix of a vertex shader gets a line saying what it reads as: a matrix that carries half of w in x and y is a texture-space lookup (`ShiftScale 0.5`), and one whose z row is a copy of its w row needs `DepthFromMatrix0`.
+- **Draw granularity** (Numpad 5) narrows the list to the one selected draw.
+
 ### Screen-space effects: `<Matrices>` on a vertex or pixel shader
 
 A deferred effect reads a screen-sized texture (scene depth, a refraction copy of the scene) at the pixel being drawn and often rebuilds a world position from it. In stereo it goes wrong in two places, and the profile has an entry for each. Mini Ninjas (blob shadows, water) is the worked example in `BaseProfile.xml`.
@@ -80,7 +89,7 @@ Some games draw the HUD, the menus and the world's particles with one vertex sha
 </Stereo>
 ```
 
-Up to four values, matched within 0.2%. The y scale does not change with the aspect ratio in a game whose vertical field of view is fixed.
+Up to four values, matched within 0.2%. The y scale does not change with the aspect ratio in a game whose vertical field of view is fixed. The capture report lists the shader's cameras with the value for each: capture once with the HUD, the menu and a particle effect all seen during the hunt.
 
 The DX9 HelixMod-compatible user-HLSL side-door (external `ShaderOverride/<CRC>.txt` loader + `texldl` detection + stereo-params texture) was removed in 0.4.2. See the Hunter report's authoring suggestion for the inline iZ3D-native alternative.
 

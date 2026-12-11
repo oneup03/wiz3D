@@ -5,7 +5,8 @@
 // Same hotkey model (Numpad 0 enter, Numpad 1 / Numpad 2 cycle, Numpad 3 capture) and
 // identical fast-path semantics (atomic active flag + hashmap lookups).
 //
-// Dumps the shader's SM3 asm via D3DXDisassembleShader into
+// Dumps the shader's SM3 asm via D3DXDisassembleShader, and the selected shader's draws by kind (state, projection,
+// live constants), into
 //     wiz3D_Shaders/<Game>/Hunter/<CRC>_<stage>_<ts>.txt
 // The capture report points authors at the DX9 <Mono> block for
 // shader-level stereo-off (iZ3D-native format, shipped in 0.3.0);
@@ -52,6 +53,49 @@ void HunterNoteDraw(uint32_t vsCrc, uint32_t psCrc);
 // TextureMatchesWhenFilter so authors can round-trip values into
 // `<When TextureCRC="0x..."/>`. Called from hot gate only when HunterIsActive().
 void HunterNoteDrawTexture(uint32_t shaderCrc, HuntStage stage, uint32_t textureCrc);
+
+// The draws of the selected shader, for the capture report: how each was drawn (depth state, the projection its
+// vertex shader carries, stereo or mono) and the shader's float constants as the game set them. A shader's draws are
+// often not of one kind (a sprite shader shared by the HUD and the world, a shadow drawn into two targets), and the
+// constants hold what the disassembly cannot show (a lookup matrix whose z row is a copy of w).
+const uint32_t kHuntConstRegs = 256;        // float registers kept per sample (c0..c255)
+const uint32_t kHuntMatrices  = 4;          // matrices listed per shader
+
+struct HunterMatrixInfo
+{
+    uint16_t reg;
+    bool     transposed;                    // read with dp4 on its rows (else mul / mad on its columns)
+    bool     inverse;
+    bool     depthFromMatrix0;
+    float    shiftScale;
+};
+
+struct HunterDrawInfo
+{
+    uint32_t vsCrc, psCrc;
+    uint8_t  drawn;                         // 0: one target, no second eye; 1: mono in both eyes; 2: stereo
+    uint32_t zEnable, zWrite, zFunc;
+    uint32_t alphaBlend, srcBlend, destBlend;
+    uint32_t colorWrite;
+    uint32_t viewW, viewH;
+    // What wiz3D takes as the selected shader's matrices (the analyzer's finding or the profile's <Matrices>).
+    uint32_t matrixCount;
+    HunterMatrixInfo matrix[kHuntMatrices];
+    // The vertex shader's first matrix as the game set it: the projection the draw goes through.
+    bool     hasVsMatrix;
+    bool     vsMatrixTransposed;
+    uint16_t vsMatrixReg;
+    float    vsMatrix[16];
+};
+
+// True when the selected shader is bound in this draw; `stage` says which of the two it is. One atomic load when
+// nothing is selected.
+bool HunterSelectedBound(uint32_t vsCrc, uint32_t psCrc, HuntStage* stage);
+
+// Record a draw of the selected shader. `read` fills kHuntConstRegs * 4 floats with the selected stage's float
+// constants; it is called only when this kind of draw has no sample yet in the current frame.
+typedef void (*HunterReadConsts)(void* ctx, float* out);
+void HunterNoteDrawState(const HunterDrawInfo& info, HunterReadConsts read, void* ctx);
 
 // Returns true if the currently hunted CRC matches either bound shader.
 // Called at every Draw*; symmetric skip keeps both eyes drawing the same

@@ -22,6 +22,7 @@
 #include "UMDDeviceWrapper.h"
 #include "ProxyDirect9.h"
 #include "CommandDumper.h"
+#include "ShaderHunter9.h"
 
 bool CBaseStereoRenderer::IsStereoRenderTargetSurface( UINT Width, UINT Height )
 {
@@ -835,7 +836,101 @@ bool CBaseStereoRenderer::CheckDrawPassSplitting( D3DPRIMITIVETYPE PrimitiveType
 	return	true;
 }
 
-bool CBaseStereoRenderer::PrepareViewStages(bool bFromMemory) 
+// The draw's decision (one target or two, stereo or mono), and the ShaderHunter's look at a draw of its selected shader.
+bool CBaseStereoRenderer::PrepareViewStages(bool bFromMemory)
+{
+	const bool bRenderTo2RT = DecideViewStages(bFromMemory);
+	if (wiz3d::dx9::HunterIsActive())
+		NoteHuntedDraw(bRenderTo2RT);
+	return bRenderTo2RT;
+}
+
+namespace
+{
+	struct HuntConstSource
+	{
+		ProxyDevice9*	pDevice;
+		const float*	pVSRegisters;		// the wrapper's copy of what the game set (NULL for the pixel shader)
+	};
+
+	void ReadHuntConsts(void* ctx, float* out)
+	{
+		HuntConstSource* src = (HuntConstSource*)ctx;
+		const size_t bytes = wiz3d::dx9::kHuntConstRegs * 4 * sizeof(float);
+		if (src->pVSRegisters)
+			memcpy(out, src->pVSRegisters, bytes);
+		else
+		{
+			// 224 float registers in a pixel shader (ps_3_0); a device that takes fewer fails the whole call.
+			memset(out, 0, bytes);
+			if (FAILED(src->pDevice->GetPixelShaderConstantF(0, out, 224)))
+				src->pDevice->GetPixelShaderConstantF(0, out, 32);
+		}
+	}
+}
+
+// A draw of the shader selected in the ShaderHunter: how it is drawn and the constants the game gave it, before any eye
+// shift (the capture report lists them by kind of draw).
+void CBaseStereoRenderer::NoteHuntedDraw(bool bRenderTo2RT)
+{
+	using namespace wiz3d::dx9;
+	HunterDrawInfo info = {};
+	info.vsCrc = m_VSPipelineData.m_CurrentShader ? m_VSPipelineData.m_CurrentShaderData.CRC32 : 0;
+	info.psCrc = m_PSPipelineData.m_CurrentShader ? m_PSPipelineData.m_CurrentShaderData.CRC32 : 0;
+	HuntStage stage;
+	if (!HunterSelectedBound(info.vsCrc, info.psCrc, &stage))
+		return;
+
+	info.drawn = !bRenderTo2RT ? 0 : (m_bRenderInStereo ? 2 : 1);
+	DWORD v = 0;
+	if (SUCCEEDED(m_Direct3DDevice.GetRenderState(D3DRS_ZENABLE, &v)))			info.zEnable = v;
+	if (SUCCEEDED(m_Direct3DDevice.GetRenderState(D3DRS_ZWRITEENABLE, &v)))		info.zWrite = v;
+	if (SUCCEEDED(m_Direct3DDevice.GetRenderState(D3DRS_ZFUNC, &v)))				info.zFunc = v;
+	if (SUCCEEDED(m_Direct3DDevice.GetRenderState(D3DRS_ALPHABLENDENABLE, &v)))	info.alphaBlend = v;
+	if (SUCCEEDED(m_Direct3DDevice.GetRenderState(D3DRS_SRCBLEND, &v)))			info.srcBlend = v;
+	if (SUCCEEDED(m_Direct3DDevice.GetRenderState(D3DRS_DESTBLEND, &v)))			info.destBlend = v;
+	if (SUCCEEDED(m_Direct3DDevice.GetRenderState(D3DRS_COLORWRITEENABLE, &v)))	info.colorWrite = v;
+	info.viewW = m_ViewPort.Width;
+	info.viewH = m_ViewPort.Height;
+
+	const ShaderMatrices* pMatrices = NULL;
+	if (stage == HuntStage::VS)
+	{
+		if (m_VSPipelineData.m_bShaderDataAvailable)
+			pMatrices = &m_VSPipelineData.m_CurrentShaderData.matricesData;
+	}
+	else if (m_PSPipelineData.m_bShaderDataAvailable)
+		pMatrices = &m_PSPipelineData.m_CurrentShaderData.matricesData;
+	if (pMatrices)
+	{
+		info.matrixCount = std::min<uint32_t>(pMatrices->matrixSize, kHuntMatrices);
+		for (uint32_t i = 0; i < info.matrixCount; ++i)
+		{
+			const ShaderMatrixData& m = pMatrices->matrix[i];
+			info.matrix[i].reg				= (uint16_t)m.matrixRegister;
+			info.matrix[i].transposed		= m.matrixIsTransposed != 0;
+			info.matrix[i].inverse			= m.inverse != 0;
+			info.matrix[i].depthFromMatrix0	= m.depthFromMatrix0 != 0;
+			info.matrix[i].shiftScale		= m.shiftScale;
+		}
+	}
+	if (info.vsCrc && m_VSPipelineData.m_bShaderDataAvailable)
+	{
+		const ShaderMatrices& vsMatrices = m_VSPipelineData.m_CurrentShaderData.matricesData;
+		if (vsMatrices.matrixSize > 0 && vsMatrices.matrix[0].matrixRegister + 4 <= kHuntConstRegs)
+		{
+			info.hasVsMatrix		= true;
+			info.vsMatrixTransposed	= vsMatrices.matrix[0].matrixIsTransposed != 0;
+			info.vsMatrixReg		= (uint16_t)vsMatrices.matrix[0].matrixRegister;
+			memcpy(info.vsMatrix, &m_VertexShaderRegister[vsMatrices.matrix[0].matrixRegister * 4], sizeof(info.vsMatrix));
+		}
+	}
+
+	HuntConstSource src = { &m_Direct3DDevice, stage == HuntStage::VS ? m_VertexShaderRegister : NULL };
+	HunterNoteDrawState(info, &ReadHuntConsts, &src);
+}
+
+bool CBaseStereoRenderer::DecideViewStages(bool bFromMemory)
 {
 	INSIDE;
 	m_Pipeline = Fixed;

@@ -504,6 +504,8 @@ protected:
 	void			CheckVSMatricesNonTransposed( D3DXMATRIX &CurrentShaderMatrix );
 
 	bool            PrepareViewStages(bool bFromMemory = false);
+	bool			DecideViewStages(bool bFromMemory);
+	void			NoteHuntedDraw(bool bRenderTo2RT);
 	void			BeforeDrawCall();
 	void			AfterDrawCall();
 	bool			CheckDrawPassSplitting( D3DPRIMITIVETYPE PrimitiveType, UINT PrimitiveCount );
