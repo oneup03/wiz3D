@@ -543,36 +543,12 @@ STDMETHODIMP CMonoRenderer::GetRenderTarget( DWORD RenderTargetIndex, IDirect3DS
 	IDirect3DSurface9 *pRenderTarget = *ppRenderTarget;
 	DUMP_CMD(GetRenderTarget,RenderTargetIndex,pRenderTarget);
 
-	// 0.5.0 task #77 round 9: reverse-translation lie.
-	// If round-2 auto-upscale engaged AND the real current RT is the pre-scale
-	// wide RT (because we substituted it in PostInitialize / WideStereoRenderer::
-	// SetRenderTarget), return m_pPrimaryBackBuffer back to the game so what it
-	// gets from GetRenderTarget matches what it originally SetRenderTarget'd (or
-	// inherited at CreateDevice time). Keeps the game's own tracking consistent.
-	// Only applies to idx 0 (the primary RT). Only when scaling engaged.
-	if (RenderTargetIndex == 0 && SUCCEEDED(hResult) && ppRenderTarget && *ppRenderTarget && !m_SwapChains.empty())
-	{
-		CBaseSwapChain* pBaseSC = dynamic_cast<CBaseSwapChain*>(GetMonoSC(0));
-		if (pBaseSC && pBaseSC->m_bScalingEnabled &&
-		    pBaseSC->m_pLeftBackBufferBeforeScaling &&
-		    pBaseSC->m_pPrimaryBackBuffer &&
-		    *ppRenderTarget == (IDirect3DSurface9*)pBaseSC->m_pLeftBackBufferBeforeScaling)
-		{
-			static int s_r9GRTLogCount = 0;
-			if (s_r9GRTLogCount < 10) {
-				D9Log("Task #77 round 9: reverse-translated GetRenderTarget pre-scale %p -> m_pPrimaryBackBuffer %p (idx=0, log %d/10)\n",
-				      (void*)*ppRenderTarget,
-				      (void*)(IDirect3DSurface9*)pBaseSC->m_pPrimaryBackBuffer,
-				      s_r9GRTLogCount);
-				s_r9GRTLogCount++;
-			}
-			// Release the pre-scale ref the real GetRenderTarget AddRef'd, then
-			// return a referenced m_pPrimaryBackBuffer to the caller.
-			(*ppRenderTarget)->Release();
-			*ppRenderTarget = pBaseSC->m_pPrimaryBackBuffer;
-			(*ppRenderTarget)->AddRef();
-		}
-	}
+	// 0.5.0 task #77 round 9 returned the real (panel-size) back buffer here in place of the pre-scale render target the
+	// device holds. 0.5.1: no longer. The game then saw two back buffers, the pre-scale one from GetBackBuffer and the
+	// real one from GetRenderTarget, which is not what D3D9 gives it: Tomb Raider: Underworld sized its frame from the
+	// real one's description and compared the two, and lost geometry and lighting under auto-upscale. The pre-scale render
+	// target is the game's back buffer everywhere now; PostInitialize makes it the render target the game inherits (the
+	// UDK case round 9 was for), and SetRenderTarget still maps the real back buffer to it should a game name it.
 
 	return hResult;
 }

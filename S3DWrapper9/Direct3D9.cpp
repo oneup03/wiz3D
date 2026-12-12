@@ -18,6 +18,36 @@
 #include "ProxyDirect9-inl.h"
 #include "ProxyDirect9_Hook.h"
 #include "CommandDumper.h"
+#include "..\S3DAPI\ScalingAgent.h"
+#include "..\S3DAPI\ScalingHook.h"
+
+STDMETHODIMP CDirect3D9::GetAdapterDisplayMode(UINT Adapter, D3DDISPLAYMODE* pMode)
+{
+	HRESULT hResult;
+	if (gInfo.SpanModeOn)
+	{
+		NSCALL_TRACE1(m_Direct3D9.GetAdapterDisplayMode(GetAdapterNumber(Adapter), pMode),
+			DEBUG_MESSAGE(_T("GetAdapterDisplayMode(Adapter = %d, pMode: %s)"),
+			GetAdapterNumber(Adapter), GetDisplayModeString(pMode)));
+		pMode->Width /= 2;
+		DEBUG_TRACE1(_T("Changed to: %s\n"), GetDisplayModeString(pMode));
+	} else
+	{
+		NSCALL_TRACE2(m_Direct3D9.GetAdapterDisplayMode(GetAdapterNumber(Adapter), pMode),
+			DEBUG_MESSAGE(_T("GetAdapterDisplayMode(Adapter = %d, pMode: %s)"),
+			GetAdapterNumber(Adapter), GetDisplayModeString(pMode)));
+	}
+	// Auto-upscale switched the display to the panel's mode for the game's smaller back buffer: the game sees the mode
+	// it set, as the device's GetDisplayMode already reports (CBaseSwapChain::GetDisplayMode). wiz3D's own calls go to
+	// the real interface (m_pDirect3D), not through here.
+	ScalingHookPtrT scalingHook = ScalingAgent::Instance()->Hook();
+	if (SUCCEEDED(hResult) && pMode && scalingHook)
+	{
+		pMode->Width  = scalingHook->originalSize.cx;
+		pMode->Height = scalingHook->originalSize.cy;
+	}
+	return hResult;
+}
 
 CDirect3D9::~CDirect3D9()
 {

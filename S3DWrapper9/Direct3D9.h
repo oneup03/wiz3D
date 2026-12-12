@@ -65,24 +65,7 @@ public:
 		HRESULT hr = m_Direct3D9.EnumAdapterModes(GetAdapterNumber(Adapter), Format, Mode, pMode);
 		return hr;
 	}
-	STDMETHODIMP GetAdapterDisplayMode(UINT Adapter,D3DDISPLAYMODE* pMode) 
-	{
-		HRESULT hResult;
-		if (gInfo.SpanModeOn)
-		{
-			NSCALL_TRACE1(m_Direct3D9.GetAdapterDisplayMode(GetAdapterNumber(Adapter), pMode), 
-				DEBUG_MESSAGE(_T("GetAdapterDisplayMode(Adapter = %d, pMode: %s)"), 
-				GetAdapterNumber(Adapter), GetDisplayModeString(pMode)));
-			pMode->Width /= 2;
-			DEBUG_TRACE1(_T("Changed to: %s\n"), GetDisplayModeString(pMode));
-		} else
-		{
-			NSCALL_TRACE2(m_Direct3D9.GetAdapterDisplayMode(GetAdapterNumber(Adapter), pMode), 
-				DEBUG_MESSAGE(_T("GetAdapterDisplayMode(Adapter = %d, pMode: %s)"), 
-				GetAdapterNumber(Adapter), GetDisplayModeString(pMode)));
-		}
-		return hResult;
-	}
+	STDMETHODIMP GetAdapterDisplayMode(UINT Adapter,D3DDISPLAYMODE* pMode);
 	STDMETHODIMP CheckDeviceType(UINT Adapter,D3DDEVTYPE DevType,D3DFORMAT AdapterFormat,D3DFORMAT BackBufferFormat,BOOL bWindowed) 
 	{
 		return m_Direct3D9.CheckDeviceType(GetAdapterNumber(Adapter), DevType, AdapterFormat, BackBufferFormat, bWindowed);
