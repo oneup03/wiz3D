@@ -1452,9 +1452,26 @@
 		<File Name="tru.exe"/>
 		<CreateSquareRTInMono Value="1"/>
 		<CreateSquareDSInMono Value="1"/>
-		<Multiplier Value="0.001">
-			<VertexShader CRC="0x68A6499"/>
-		</Multiplier>
+		<Stereo>
+			<!-- Screen-space particles (rain, and others): the vertices arrive already placed on the screen, and the
+			     shader multiplies x and y by w, which ScreenMatrix (c16) takes from the view z. A shift wiz3D puts in
+			     the matrix lands before that multiply and grows with the depth (the iZ3D-era profile all but switched
+			     the shader off with a 0.001 multiplier); ShiftByW shifts the final position by its own w instead. The
+			     main menu's background movie is drawn by the same shader, through a camera whose far plane is 12000
+			     (31604 in game): kept flat. -->
+			<VertexShader CRC="0x068A6499" ShiftByW="1">
+				<Matrices Count="1">
+					<Matrix>
+						<Register Value="16"/>
+						<IsTransposed Value="0"/>
+					</Matrix>
+				</Matrices>
+				<MonoProjection YScale="-1" Far="12000"/>
+			</VertexShader>
+			<!-- A wind or heat distortion (pixel shader 0x5E47723E, reading the scene behind it at the pixel) drawn
+			     through the same kind of screen-space camera: x and y scale 2, the scene's near and far. -->
+			<VertexShader CRC="0xDD2E2726" ShiftByW="1"/>
+		</Stereo>
 		<Mono>
 			<VertexShader CRC="0x194F59B7"/>
 			<VertexShader CRC="0xAFE233AD"/>
