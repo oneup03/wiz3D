@@ -1120,16 +1120,20 @@ HRESULT CBaseStereoRenderer::StartEngine()
 
 		if (info.hCursor != NULL)
 		{
-			ICONINFO iconinfo;
+			ICONINFO iconinfo = {};
 			GetIconInfo(info.hCursor, &iconinfo);
 			m_MouseXHotSpot = iconinfo.xHotspot;
 			m_MouseYHotSpot = iconinfo.yHotspot;	
 			D3DPOOL TexPool = m_Direct3DDevice.getExMode() != EXMODE_NONE ? D3DPOOL_DEFAULT : D3DPOOL_MANAGED;
 			HRESULT hr = m_Direct3DDevice.CreateTexture(32, 32, 1, 0, D3DFMT_A8R8G8B8, TexPool,
 				&m_pMouseCursorTexture, NULL);
-			m_pMouseCursorTexture->GetSurfaceLevel(0, &m_pMouseCursor);
-			if (iconinfo.hbmColor != NULL)
+			if (SUCCEEDED(hr) && m_pMouseCursorTexture)
+				m_pMouseCursorTexture->GetSurfaceLevel(0, &m_pMouseCursor);
+			if (iconinfo.hbmColor != NULL && m_pMouseCursor)
 				UpdateCursorTexture(iconinfo.hbmColor);
+			// GetIconInfo's bitmaps are the caller's to delete.
+			if (iconinfo.hbmColor) DeleteObject(iconinfo.hbmColor);
+			if (iconinfo.hbmMask) DeleteObject(iconinfo.hbmMask);
 		}
 	}
 
@@ -1158,12 +1162,36 @@ void CBaseStereoRenderer::UpdateCursorTexture( HBITMAP hCursorImage )
 		int bpp = bmp.dsBm.bmBitsPixel;
 		int pitch = (((width*bpp)+31)/32)*4;
 
-		if (bpp == 32)
+		if (bpp == 32 && width > 0 && height > 0)
 		{
+			// The cursor's own size: a scaled display (or a large-cursor setting) gives a per-monitor-DPI-aware process
+			// cursors bigger than the 32x32 the texture was first made at, and the copy below ran off its end.
+			D3DSURFACE_DESC desc;
+			if (FAILED(m_pMouseCursor->GetDesc(&desc)))
+				return;
+			if ((UINT)width > desc.Width || (UINT)height > desc.Height)
+			{
+				CComPtr<IDirect3DTexture9> pTex;
+				CComPtr<IDirect3DSurface9> pSurf;
+				if (SUCCEEDED(m_Direct3DDevice.CreateTexture(std::max<UINT>(width, desc.Width), std::max<UINT>(height, desc.Height),
+						1, 0, D3DFMT_A8R8G8B8, desc.Pool, &pTex, NULL)) &&
+					SUCCEEDED(pTex->GetSurfaceLevel(0, &pSurf)))
+				{
+					m_pMouseCursorTexture = pTex;
+					m_pMouseCursor = pSurf;
+					m_pMouseCursor->GetDesc(&desc);
+				}
+			}
+			const int copyWidth = std::min<int>(width, (int)desc.Width);
+			const int copyHeight = std::min<int>(height, (int)desc.Height);
+
 			D3DLOCKED_RECT lockedRect;
 			hr = m_pMouseCursor->LockRect(&lockedRect, NULL, 0);
 			if (SUCCEEDED(hr))
 			{
+				// What the cursor does not cover stays transparent.
+				for (UINT y = 0; y < desc.Height; y++)
+					memset((PBYTE)lockedRect.pBits + y * lockedRect.Pitch, 0, desc.Width * 4);
 				void* pBits;
 				if( nBytes == sizeof( BITMAP ) )
 				{
@@ -1178,9 +1206,9 @@ void CBaseStereoRenderer::UpdateCursorTexture( HBITMAP hCursorImage )
 
 				PBYTE pSrcBits = (PBYTE)pBits;
 				PBYTE pDstBits = (PBYTE)lockedRect.pBits;
-				for(int y = 0; y < height; y++)
+				for(int y = 0; y < copyHeight; y++)
 				{
-					memcpy(pDstBits, pSrcBits, width * 4);
+					memcpy(pDstBits, pSrcBits, copyWidth * 4);
 					pDstBits += lockedRect.Pitch;
 					pSrcBits += pitch;
 				}
@@ -1664,21 +1692,33 @@ void CBaseStereoRenderer::DrawMouseCursor( CBaseSwapChain* pSwapChain )
 	info.cbSize = sizeof(CURSORINFO);
 	GetCursorInfo(&info);
 
-	if (!m_bShowMouse && info.flags == CURSOR_SHOWING)
+	if (!m_bShowMouse)
 	{
-		m_bShowGDIMouse = TRUE;
+		// The Windows cursor as it is this frame: drawn while it shows and has a shape. A game that hides it by
+		// SetCursor(NULL) (mouselook, re-centring the pointer every frame) keeps CURSOR_SHOWING with no cursor; this
+		// once stayed on for good and drew the last shape caught, the app-starting one from launch, at the centre.
+		m_bShowGDIMouse = (info.flags & CURSOR_SHOWING) && info.hCursor != NULL;
 		//::ShowCursor(FALSE);
 
-		if (m_hGDIMouseCursor != info.hCursor)
+		if (m_bShowGDIMouse && m_hGDIMouseCursor != info.hCursor)
 		{
 			m_hGDIMouseCursor = info.hCursor;
 
-			ICONINFO iconinfo;
+			ICONINFO iconinfo = {};
 			GetIconInfo(info.hCursor, &iconinfo);
 			m_MouseXHotSpot = iconinfo.xHotspot;
-			m_MouseYHotSpot = iconinfo.yHotspot;	
+			m_MouseYHotSpot = iconinfo.yHotspot;
 			if (iconinfo.hbmColor != NULL)
-				UpdateCursorTexture(iconinfo.hbmColor);			
+				UpdateCursorTexture(iconinfo.hbmColor);
+			else
+			{
+				// A monochrome cursor the texture cannot take: not drawn, rather than the previous shape.
+				m_bShowGDIMouse = FALSE;
+				m_hGDIMouseCursor = NULL;
+			}
+			// GetIconInfo's bitmaps are the caller's to delete.
+			if (iconinfo.hbmColor) DeleteObject(iconinfo.hbmColor);
+			if (iconinfo.hbmMask) DeleteObject(iconinfo.hbmMask);
 		}
 	}
 
