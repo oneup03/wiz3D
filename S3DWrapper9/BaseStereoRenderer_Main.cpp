@@ -891,6 +891,51 @@ namespace
 		}
 		return sqrtf(yl2 / ww);
 	}
+
+	// The far plane of a position matrix's projection, as the ShaderHunter report prints it (DecodeProjection): z is
+	// Q * w - Q * near along the w row. 0 when the matrix has no perspective or no far plane (Q of 1).
+	float MatrixFar(const float* m, bool transposed)
+	{
+		float f[4][4];
+		for (int k = 0; k < 4; ++k)
+			for (int j = 0; j < 4; ++j)
+				f[k][j] = transposed ? m[k * 4 + j] : m[j * 4 + k];
+		const float ww = f[3][0] * f[3][0] + f[3][1] * f[3][1] + f[3][2] * f[3][2];
+		if (!(ww > 1e-10f * (f[3][3] * f[3][3] + 1e-20f)))
+			return 0.0f;
+		const float q = (f[2][0] * f[3][0] + f[2][1] * f[3][1] + f[2][2] * f[3][2]) / ww;
+		const float qn = q * f[3][3] - f[2][3];
+		return fabsf(q - 1.0f) > 1e-7f ? qn / (q - 1.0f) : 0.0f;
+	}
+
+	// The profile's <MonoProjection>: the y scale as the capture report prints it, or element 22 itself (what the report
+	// printed for a bare projection before, which profiles written then list), and the far plane within 1% where given.
+	bool IsMonoProjection(const ShaderProfileData& profile, const float* m, bool transposed)
+	{
+		const float yScale = MatrixYScale(m, transposed);
+		const float m22 = m[5];
+		float farZ = 0.0f;
+		bool bFarKnown = false;
+		for (int i = 0; i < profile.m_MonoProjCount; ++i)
+		{
+			const float want = profile.m_MonoProjYScale[i], tol = 0.002f * fabsf(want);
+			if (!(fabsf(yScale - want) <= tol || fabsf(m22 - want) <= tol))
+				continue;
+			const float wantFar = profile.m_MonoProjFar[i];
+			if (wantFar > 0.0f)
+			{
+				if (!bFarKnown)
+				{
+					farZ = MatrixFar(m, transposed);
+					bFarKnown = true;
+				}
+				if (!(fabsf(farZ - wantFar) <= 0.01f * wantFar))
+					continue;
+			}
+			return true;
+		}
+		return false;
+	}
 }
 
 // A draw of the shader selected in the ShaderHunter: how it is drawn and the constants the game gave it, before any eye
@@ -1161,20 +1206,9 @@ bool CBaseStereoRenderer::CheckRenderInStereoVSPipeline()
 			bRenderInStereo = CheckVSMatrices();
 			// The profile's <MonoProjection>: an overlay camera (the HUD's, a menu's) by its projection's y scale.
 			const ShaderProfileData* pProfile = m_VSPipelineData.m_pProfile;
-			if (bRenderInStereo && pProfile && pProfile->m_MonoProjCount > 0 && data.matricesData.matrixSize > 0)
-			{
-				// The y scale as the capture report prints it, or element 22 itself (what the report printed for a bare
-				// projection before, which profiles written then list): the same for a bare projection with w = view z.
-				const float yScale = MatrixYScale((const float*)&GetVSMatrix(0)._11,
-					data.matricesData.matrix[0].matrixIsTransposed != 0);
-				const float m22 = GetVSMatrix(0)._22;
-				for (int i = 0; i < pProfile->m_MonoProjCount; ++i)
-				{
-					const float want = pProfile->m_MonoProjYScale[i], tol = 0.002f * fabsf(want);
-					if (fabsf(yScale - want) <= tol || fabsf(m22 - want) <= tol)
-						bRenderInStereo = false;
-				}
-			}
+			if (bRenderInStereo && pProfile && pProfile->m_MonoProjCount > 0 && data.matricesData.matrixSize > 0 &&
+				IsMonoProjection(*pProfile, (const float*)&GetVSMatrix(0)._11, data.matricesData.matrix[0].matrixIsTransposed != 0))
+				bRenderInStereo = false;
 			m_ZNear = m_ShaderZNear;
 			m_ZFar = m_ShaderZFar;
 		}
@@ -1183,6 +1217,20 @@ bool CBaseStereoRenderer::CheckRenderInStereoVSPipeline()
 			DEBUG_TRACE3(_T("Using modified vertex shader (CRC 0x%X).\n"), data.CRC32);
 			if (!DEBUG_RENDER_IN_MONO)
 				bRenderInStereo = TRUE;
+
+			// The profile's <MonoProjection> on a ShiftByW shader: the camera is read, as the game set it, from the
+			// register the profile's <Matrices> names (the shader is modified, so nothing analyses its matrices). Tomb
+			// Raider: Underworld draws its rain and its main menu's background movie with one screen-space shader,
+			// told apart by their cameras' far planes. Drawn mono, the injected shift is zero (SetMonoModifiedShaderConstants).
+			const ShaderProfileData* pProfile = m_VSPipelineData.m_pProfile;
+			if (bRenderInStereo && data.shiftByW && pProfile && pProfile->m_MonoProjCount > 0 &&
+				pProfile->m_pMatrices && pProfile->m_pMatrices->matrixSize > 0)
+			{
+				const DWORD reg = pProfile->m_pMatrices->matrix[0].matrixRegister;
+				if (reg + 4 <= 8192 &&	// m_VertexShaderRegister's size (BaseStereoRenderer.cpp)
+					IsMonoProjection(*pProfile, &m_VertexShaderRegister[reg * 4], pProfile->m_pMatrices->matrix[0].matrixIsTransposed != 0))
+					bRenderInStereo = FALSE;
+			}
 
 			if (data.ZNearRegister != 65535)
 			{

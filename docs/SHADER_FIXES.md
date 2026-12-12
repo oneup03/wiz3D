@@ -91,6 +91,22 @@ Some games draw the HUD, the menus and the world's particles with one vertex sha
 
 Up to four values, matched within 0.2%. The y scale does not change with the aspect ratio in a game whose vertical field of view is fixed. The capture report lists the shader's cameras with the value for each: capture once with the HUD, the menu and a particle effect all seen during the hunt.
 
+When a menu camera has the same y scale as the game's, add its far plane (`Far`, matched within 1%, as the report prints it). On a `ShiftByW` shader (below), which wiz3D modifies instead of analysing, `<Matrices>` names the register the camera is read from. Tomb Raider: Underworld draws its rain and its main menu's background movie with one screen-space shader; only the far planes differ:
+
+```xml
+<Stereo>
+    <VertexShader CRC="0x068A6499" ShiftByW="1">
+        <Matrices Count="1">
+            <Matrix>
+                <Register Value="16"/>
+                <IsTransposed Value="0"/>
+            </Matrix>
+        </Matrices>
+        <MonoProjection YScale="-1" Far="12000"/>   <!-- the main menu -->
+    </VertexShader>
+</Stereo>
+```
+
 ### A label placed at a depth by its w: `ShiftByW`
 
 A 3D Vision aware game can draw labels and prompts in screen space and give them a depth through clip w alone: the vertices are already after the divide, multiplied by the depth of the thing they belong to (Fable III's `g_WOfPosition`), with no projection matrix. NVIDIA's driver shifted every vertex by `separation * (w - convergence)`, so the label sat at that depth; wiz3D finds no matrix in such a shader and draws it flat. `ShiftByW` modifies the shader to apply that shift on its own w, with the separation and convergence of the scene's own shift:
@@ -102,6 +118,8 @@ A 3D Vision aware game can draw labels and prompts in screen space and give them
 ```
 
 `MaxW` (optional) leaves draws whose w is at least that on the screen plane: a title screen's label placed at the depth of a menu camera far away, while the menu itself is kept flat.
+
+The same applies to a shader whose matrix places screen positions and which then multiplies them by their depth itself (`mul oPos.xy, r0.w, r0` after the matrix, with the matrix's w row taking the view z): wiz3D's matrix shift is added before that multiply, so it grows with the depth and particles land far behind where they belong. `ShiftByW` shifts the final position instead.
 
 The game's own 3D Vision stereo parameter texture (NVIDIA's `nvstereo.h`: a small texture the game fills through an `"NV3D"`-signed `StretchRect` or `UpdateSurface` and its shaders read as `(separation, convergence)` to undo the shift of positions they rebuild from depth) needs no profile entry: the DX9 wrapper gives it a right eye and writes both eyes' texels from its own shift.
 

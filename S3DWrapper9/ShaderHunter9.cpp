@@ -413,7 +413,8 @@ void WriteDrawKinds(FILE* fp, HuntStage stage, const std::vector<DrawKind>& kind
             fprintf(fp, "\n");
             if (p.kind == 1 && p.bare)
                 fprintf(fp, "              a projection alone (the vertices arrive in view space); this camera is\n"
-                            "              <MonoProjection YScale=\"%.6g\"/>\n", p.m22);
+                            "              <MonoProjection YScale=\"%.6g\"/>, or <MonoProjection YScale=\"%.6g\" Far=\"%.6g\"/>\n"
+                            "              to also require its far plane\n", p.m22, p.m22, p.farZ);
             if (p.kind == 1 && p.bare && fabsf(p.wLen - 1.0f) > 1e-3f)
             {
                 // A projection alone reads as one both ways round; the right way its w is the view z itself.

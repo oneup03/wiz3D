@@ -1948,7 +1948,13 @@ void ReadShaderData( TiXmlElement* elem, int shaderType, float fMultiplier, floa
 			float yScale = 0.0f;
 			if (vsElem->QueryFloatAttribute("YScale", &yScale) == TIXML_SUCCESS && yScale != 0.0f &&
 				pProfile->m_MonoProjCount < ShaderProfileData::kMonoProjections)
-				pProfile->m_MonoProjYScale[pProfile->m_MonoProjCount++] = yScale;
+			{
+				const int i = pProfile->m_MonoProjCount++;
+				pProfile->m_MonoProjYScale[i] = yScale;
+				float farZ = 0.0f;
+				if (vsElem->QueryFloatAttribute("Far", &farZ) == TIXML_SUCCESS && farZ > 0.0f)
+					pProfile->m_MonoProjFar[i] = farZ;
+			}
 		}
 		else if ( strcmp(vsElem->Value(), "ProjTransform") == 0 )
 		{

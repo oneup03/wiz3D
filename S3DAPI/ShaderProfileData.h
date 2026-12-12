@@ -119,9 +119,12 @@ public:
 	ShaderMatrices*		m_pMatrices;
 	// DX9 <MonoProjection YScale="..."/>: a vertex shader whose first matrix is a bare projection (sprites already in
 	// view space) draws mono while that projection's y scale is one of these: the HUD's and the menus' cameras, which
-	// share the shader with the world's particles drawn through the scene's projection.
+	// share the shader with the world's particles drawn through the scene's projection. Far (optional, not positive
+	// when absent) also requires the projection's far plane, for a menu camera whose y scale the game's own shares.
+	// A ShiftByW shader takes the projection from the register its <Matrices> names.
 	static const int	kMonoProjections = 4;
 	float				m_MonoProjYScale[kMonoProjections] = {};
+	float				m_MonoProjFar[kMonoProjections] = {};
 	int					m_MonoProjCount = 0;
 	int					m_PreTransformProjectionId;	// id of the matrix for shader modification in particular frame (for Bioshock2 shadows), -1 - not used
 	float				m_ProjTransform[16];
