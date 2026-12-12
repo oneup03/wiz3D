@@ -39,7 +39,14 @@ public:
 #define CalledFromApp()			(!(CalledFromOnlyD3D9() || CalledFromWrapper()))
 #define CalledFromOnlyD3D9()	(g_CallingModule >= g_RenderInfo.m_D3D9StartAddress && g_CallingModule <= g_RenderInfo.m_D3D9EndAddress)
 #define CalledFromWrapper()		((g_CallingModule >= g_RenderInfo.m_Wrapper9StartAddress && g_CallingModule <= g_RenderInfo.m_Wrapper9EndAddress) || \
-	(g_CallingModule >= g_RenderInfo.m_Wrapper9OutputStartAddress && g_CallingModule <= g_RenderInfo.m_Wrapper9OutputEndAddress))
+	(g_CallingModule >= g_RenderInfo.m_Wrapper9OutputStartAddress && g_CallingModule <= g_RenderInfo.m_Wrapper9OutputEndAddress) || \
+	IsOutputRuntimeCaller(g_CallingModule))
+
+// 0.5.1: true when the address lies in a third-party runtime that an output
+// plugin drives (the LeiaSR runtime, SimulatedReality*.dll). Such a runtime
+// is part of wiz3D's output path, not the game, so the hooks above must treat
+// its calls as the wrapper's own. See the definition in Hook.cpp.
+bool IsOutputRuntimeCaller(LONG_PTR address);
 
 #define HOOK_GET_DEVICE(ppobject, proxyName, pNextHook)								\
 	if(SUCCEEDED(hResult) && ppobject && *ppobject &&								\
