@@ -674,6 +674,10 @@ public:
 	// CreateDepthSourceSurface makes a stand-in through CreateTexture, which its creator tags.
 	bool						m_bCreatingDepthSource;
 	void						TagGameDepthTexture(IDirect3DTexture9* pTex, UINT Width, UINT Height, D3DFORMAT Format);
+	// The tag's view (the presented size within a padded surface), and the proxy log's line for each kind of depth
+	// surface or texture the game creates (depth assist reads only a stereo one of the presented size or padded from it).
+	void						SetDepthView(DepthSourceTag& tag);
+	void						NoteGameDepthSurface(bool bTexture, UINT Width, UINT Height, D3DFORMAT Format, D3DMULTISAMPLE_TYPE MultiSample, bool bStereo);
 	// After m_DepthStencil changes, and on Clear(ZBUFFER) before the clear.
 	void						OnDepthStencilBound();
 	void						OnDepthClear(float Z);

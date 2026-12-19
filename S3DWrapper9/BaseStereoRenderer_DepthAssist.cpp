@@ -416,11 +416,26 @@ bool CBaseStereoRenderer::MayUseDepthSource(D3DFORMAT Format, D3DMULTISAMPLE_TYP
 	return status == dssReading;
 }
 
+// The presented size, or a padded one: at least it, and no more than an eighth larger each way (0.5.1: Unreal Engine 3
+// rounds its scene buffers up, 3840x2208 for 3840x2160, and renders the frame into the top left; see SetDepthView).
 bool CBaseStereoRenderer::IsPresentedDepthSize(UINT Width, UINT Height)
 {
 	CBaseSwapChain* pSwapChain = m_SwapChains.size() ? GetBaseSC() : NULL;
-	return pSwapChain && (LONG)Width == pSwapChain->m_BackBufferSizeBeforeScaling.cx &&
-		(LONG)Height == pSwapChain->m_BackBufferSizeBeforeScaling.cy;
+	if (!pSwapChain)
+		return false;
+	const LONG bw = pSwapChain->m_BackBufferSizeBeforeScaling.cx, bh = pSwapChain->m_BackBufferSizeBeforeScaling.cy;
+	return bw > 0 && bh > 0 && (LONG)Width >= bw && (LONG)Height >= bh &&
+		(LONG)Width <= bw + bw / 8 && (LONG)Height <= bh + bh / 8;
+}
+
+// The tag's view: the presented size within the surface, from its top left (DepthSourceTag).
+void CBaseStereoRenderer::SetDepthView(DepthSourceTag& tag)
+{
+	CBaseSwapChain* pSwapChain = m_SwapChains.size() ? GetBaseSC() : NULL;
+	const UINT bw = pSwapChain ? (UINT)pSwapChain->m_BackBufferSizeBeforeScaling.cx : 0;
+	const UINT bh = pSwapChain ? (UINT)pSwapChain->m_BackBufferSizeBeforeScaling.cy : 0;
+	tag.viewWidth = (bw > 0 && bw < tag.eyeWidth) ? bw : tag.eyeWidth;
+	tag.viewHeight = (bh > 0 && bh < tag.eyeHeight) ? bh : tag.eyeHeight;
 }
 
 HRESULT CBaseStereoRenderer::CreateDepthSourceSurface(UINT Width, UINT Height, D3DFORMAT Format,
@@ -463,6 +478,7 @@ HRESULT CBaseStereoRenderer::CreateDepthSourceSurface(UINT Width, UINT Height, D
 	tag.textureFormat = textureFormat;
 	tag.eyeWidth = Width;
 	tag.eyeHeight = Height;
+	SetDepthView(tag);
 
 	// The game must get a surface that behaves as the one it asked for would have: a stereo pair or a wide surface,
 	// whose GetDesc reports the format it asked for.
@@ -731,12 +747,15 @@ bool CBaseStereoRenderer::EnsureDepthGridResources(const DepthSourceTag& tag)
 	if (bOk && tag.textureFormat == FOURCC_RAWZ && !r.pFirstRAWZ)
 		bOk = SUCCEEDED(m_Direct3DDevice.CreatePixelShader((DWORD*)g_ps21_depthGridFirstRAWZ, &r.pFirstRAWZ));
 
-	if (bOk && (r.levelsForWidth != tag.eyeWidth || r.levelsForHeight != tag.eyeHeight))
+	// The grid covers the frame: the tag's view, which a padded surface is larger than.
+	const UINT viewWidth = tag.viewWidth ? tag.viewWidth : tag.eyeWidth;
+	const UINT viewHeight = tag.viewHeight ? tag.viewHeight : tag.eyeHeight;
+	if (bOk && (r.levelsForWidth != viewWidth || r.levelsForHeight != viewHeight))
 	{
 		for (int k = 0; k < wsd::kDepthGridMaxLevels; ++k)
 			r.pLevels[k].Release();
 		r.levelsForWidth = r.levelsForHeight = 0;
-		r.levelCount = wsd::PlanDepthGridLevels((int)tag.eyeWidth, (int)tag.eyeHeight, r.levels, wsd::kDepthGridMaxLevels);
+		r.levelCount = wsd::PlanDepthGridLevels((int)viewWidth, (int)viewHeight, r.levels, wsd::kDepthGridMaxLevels);
 		bOk = r.levelCount > 0;
 		for (int k = 0; bOk && k + 1 < r.levelCount; ++k)
 		{
@@ -746,8 +765,8 @@ bool CBaseStereoRenderer::EnsureDepthGridResources(const DepthSourceTag& tag)
 		}
 		if (bOk)
 		{
-			r.levelsForWidth = tag.eyeWidth;
-			r.levelsForHeight = tag.eyeHeight;
+			r.levelsForWidth = viewWidth;
+			r.levelsForHeight = viewHeight;
 		}
 	}
 
@@ -891,7 +910,9 @@ bool CBaseStereoRenderer::ReduceDepthPass(IDirect3DSurface9* pSurf, const DepthS
 		{
 			NSCALL(m_Direct3DDevice.SetTexture(0, pTex));
 			NSCALL(m_Direct3DDevice.SetPixelShader(pFirstShader));
-			DrawDepthGridPass(r.levels[0].width, r.levels[0].height, 0.f, 0.f, (float)tag.eyeWidth, (float)tag.eyeHeight,
+			// The frame's corner of the left (top) eye: the tag's view of a texture eyeWidth by textureHeight.
+			DrawDepthGridPass(r.levels[0].width, r.levels[0].height, 0.f, 0.f,
+				(float)(tag.viewWidth ? tag.viewWidth : tag.eyeWidth), (float)(tag.viewHeight ? tag.viewHeight : tag.eyeHeight),
 				(float)tag.eyeWidth, (float)tag.textureHeight);
 		}
 		else
@@ -1544,6 +1565,37 @@ void CBaseStereoRenderer::DrawLaserSight(CBaseSwapChain* pSwapChain, bool bStere
 	}
 }
 
+void CBaseStereoRenderer::NoteGameDepthSurface(bool bTexture, UINT Width, UINT Height, D3DFORMAT Format,
+												D3DMULTISAMPLE_TYPE MultiSample, bool bStereo)
+{
+	struct Seen { UINT w, h; D3DFORMAT f; D3DMULTISAMPLE_TYPE ms; bool tex, stereo; };
+	static Seen s_seen[24];
+	static int s_count = 0;
+	for (int i = 0; i < s_count; ++i)
+	{
+		const Seen& k = s_seen[i];
+		if (k.w == Width && k.h == Height && k.f == Format && k.ms == MultiSample && k.tex == bTexture && k.stereo == bStereo)
+			return;
+	}
+	if (s_count >= (int)(sizeof(s_seen) / sizeof(s_seen[0])))
+		return;
+	Seen& n = s_seen[s_count++];
+	n.w = Width; n.h = Height; n.f = Format; n.ms = MultiSample; n.tex = bTexture; n.stereo = bStereo;
+
+	char format[16];
+	if ((DWORD)Format > 0xFF)
+		sprintf_s(format, "%c%c%c%c", (char)(Format & 0xFF), (char)((Format >> 8) & 0xFF), (char)((Format >> 16) & 0xFF), (char)((Format >> 24) & 0xFF));
+	else
+		sprintf_s(format, "format %u", (unsigned)Format);
+	CBaseSwapChain* pSwapChain = m_SwapChains.size() ? GetBaseSC() : NULL;
+	const LONG bw = pSwapChain ? pSwapChain->m_BackBufferSizeBeforeScaling.cx : 0;
+	const LONG bh = pSwapChain ? pSwapChain->m_BackBufferSizeBeforeScaling.cy : 0;
+	D9Log("[wiz3D] DX9 depth assist: the game made a depth %s %ux%u %s%s, %s (presented %ldx%ld)%s\n",
+		bTexture ? "texture" : "surface", Width, Height, format,
+		MultiSample != D3DMULTISAMPLE_NONE ? ", multisampled" : "", bStereo ? "stereo" : "mono", bw, bh,
+		IsPresentedDepthSize(Width, Height) ? "" : ": not the presented size (nor padded from it)");
+}
+
 // A sampleable depth texture the game created itself, of the presented size and a stereo pair or wide: the scene's
 // depth buffer of a game that samples its depth (Fable III's INTZ). It needs no stand-in: its level 0, the surface the
 // game binds, is tagged and counted as a depth source as a stand-in is.
@@ -1563,6 +1615,7 @@ void CBaseStereoRenderer::TagGameDepthTexture(IDirect3DTexture9* pTex, UINT Widt
 	tag.textureFormat = Format;
 	tag.eyeWidth = Width;
 	tag.eyeHeight = Height;
+	SetDepthView(tag);
 	tag.gameTexture = TRUE;
 	bool bStereo = false;
 	CComPtr<IWideSurfaceData> pWideData;

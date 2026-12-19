@@ -359,6 +359,7 @@ STDMETHODIMP CStereoRenderer::CreateDepthStencilSurface(UINT Width, UINT Height,
 	// replacement (all). Never for a shared surface (D3D9Ex), whose handle only the real call fills. When it cannot be
 	// made, the game gets the surface it asked for.
 	bool bLegacyExtract = GINFO_REPLACEDSSURFACES || (gInfo.ExtractDepthBuffer && !GetBaseSC()->m_pLeftDepthStencilTexture);
+	NoteGameDepthSurface(false, Width, Height, Format, MultiSample, bCreateStereo);
 	if (bCreateStereo && ppSurface && !pSharedHandle && (bLegacyExtract || IsPresentedDepthSize(Width, Height)) &&
 		SUCCEEDED(CreateDepthSourceSurface(Width, Height, Format, MultiSample, ppSurface)))
 		return S_OK;
@@ -552,7 +553,11 @@ STDMETHODIMP CStereoRenderer::CreateTexture(UINT Width, UINT Height, UINT Levels
 			SetTextureType(pLeftTexture, Mono);
 			// A sampleable depth texture of the game's own: depth assist reads it (a stand-in is tagged by its creator).
 			if (Usage & D3DUSAGE_DEPTHSTENCIL)
+			{
+				if (!m_bCreatingDepthSource)
+					NoteGameDepthSurface(true, Width, Height, Format, D3DMULTISAMPLE_NONE, true);
 				TagGameDepthTexture(pLeftTexture, Width, Height, Format);
+			}
 
 #ifndef FINAL_RELEASE
 			TCHAR buffer[128];

@@ -29,6 +29,11 @@ struct DepthSourceTag
 	// The game's own depth texture (an INTZ one a 3D Vision era game samples): a texture level to the game as well, so
 	// the stand-in's disguise (GetContainer, depth copies) does not apply to it.
 	BOOL		gameTexture;
+	// The part of each eye the frame covers, from the top left: the presented size. A game whose buffers are padded
+	// beyond it (Unreal Engine 3 rounds them up: 3840x2208 for 3840x2160) renders its frame into that corner, and
+	// depth assist reads only it. eyeWidth / eyeHeight stay the surface's own, the wide target's eye offset among them.
+	UINT		viewWidth;
+	UINT		viewHeight;
 };
 
 extern const GUID DepthSourceTag_GUID;
